@@ -5,10 +5,11 @@ import {
   Importance,
 } from '@capawesome-team/capacitor-android-foreground-service'
 import { LocalNotifications } from '@capacitor/local-notifications'
-import { appendAppLog } from '@desktop/wallet/appLog'
-import { appDisplayName } from '@desktop/wallet/appIdentity'
+import { appendAppLog } from '@handcash/wallet-ui/wallet/appLog'
+import { appDisplayName } from '@handcash/wallet-ui/wallet/appIdentity'
 import { logBackgroundHealth, requestBackgroundExemptionOnce } from './backgroundHealthNative'
 import { nativeBringToFront } from './deviceAuthNative'
+import { errMsg } from './nativeResult'
 
 const SYNC_CHANNEL = 'handcash-sync'
 // Android channels are immutable after first creation. Version the IDs when
@@ -22,7 +23,6 @@ const PERMISSION_NOTIFICATION_ID = 15302
 const UPDATE_NOTIFICATION_ID = 15303
 
 let appActive = true
-let walletUnlocked = false
 let foregroundRunning = false
 let notificationsReady = false
 let notificationsSetup: Promise<boolean> | null = null
@@ -90,7 +90,7 @@ async function setupNotifications(): Promise<boolean> {
   } catch (err) {
     appendAppLog(
       'warn',
-      `[mobile-notifications] setup failed: ${err instanceof Error ? err.message : String(err)}`,
+      `[mobile-notifications] setup failed: ${errMsg(err)}`,
     )
     return false
   }
@@ -110,9 +110,7 @@ function runNotification(label: string, task: () => Promise<void>): void {
   void task().catch((err) => {
     appendAppLog(
       'warn',
-      `[mobile-notifications] ${label} failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      `[mobile-notifications] ${label} failed: ${errMsg(err)}`,
     )
   })
 }
@@ -148,7 +146,7 @@ async function startForegroundSync(): Promise<void> {
   } catch (err) {
     appendAppLog(
       'warn',
-      `[mobile-sync] foreground service failed: ${err instanceof Error ? err.message : String(err)}`,
+      `[mobile-sync] foreground service failed: ${errMsg(err)}`,
     )
   }
 }
@@ -388,14 +386,12 @@ export function installBackgroundRuntime(): void {
   })
 
   document.addEventListener('handcash:wallet-unlocked', () => {
-    walletUnlocked = true
     void ensureNotifications()
     void startForegroundSync().then(() => {
       if (foregroundRunning) void requestBackgroundExemptionOnce()
     })
   })
   document.addEventListener('handcash:wallet-locked', () => {
-    walletUnlocked = false
     void stopForegroundSync()
   })
   document.addEventListener('handcash:receive', (event) => {
@@ -425,12 +421,14 @@ export function installBackgroundRuntime(): void {
     // focusWindow already runs from Desktop permissions; re-fire + retry for OEM races.
     // A retry after the answer would undo the core's return to the caller.
     const raise = ++promptRaise
-    const retry = () => {
-      if (promptRaise === raise) void nativeBringToFront()
+    if (androidShell()) {
+      const retry = () => {
+        if (promptRaise === raise) void nativeBringToFront()
+      }
+      retry()
+      window.setTimeout(retry, 280)
+      window.setTimeout(retry, 900)
     }
-    retry()
-    window.setTimeout(retry, 280)
-    window.setTimeout(retry, 900)
     runNotification('permission', () => notifyPermissionRequest(detail))
   })
   document.addEventListener('handcash:wallet-connected', (event) => {

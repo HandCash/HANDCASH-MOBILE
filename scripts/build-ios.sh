@@ -30,10 +30,13 @@ KEY_PATH="${HANDCASH_ASC_KEY_PATH:-$HOME/.handcash/ios-signing/AuthKey_${HANDCAS
 [[ -f "$KEY_PATH" ]] || die "API key $KEY_PATH not found"
 export HANDCASH_IOS_TEAM_ID
 
-npm ci
+MOBILE_VERSION="$(node -p "require('./package.json').version")"
+mkdir -p "$ROOT/artifacts"
+# Fail closed unless sibling Desktop UI core is pinned (version + git SHA)
+# before replacing node_modules.
+node "$ROOT/scripts/assert-ui-core.mjs" --out "artifacts/handcash-mobile-${MOBILE_VERSION}.ios.ui-core-pin.json"
 
-# Fail closed unless sibling Desktop UI core is pinned (version + git SHA).
-node "$ROOT/scripts/assert-ui-core.mjs"
+npm ci
 bash "$ROOT/scripts/test-ios-native.sh"
 
 npm run build
@@ -48,7 +51,6 @@ $CAP sync ios
 
 node "$ROOT/scripts/patch-ios.mjs"
 
-MOBILE_VERSION="$(node -p "require('./package.json').version")"
 BUILD="$ROOT/ios/build"
 ARCHIVE="$BUILD/HandCash-${MOBILE_VERSION}.xcarchive"
 rm -rf "$ARCHIVE" "$BUILD/export"
@@ -92,8 +94,6 @@ xcodebuild -exportArchive \
   -exportOptionsPlist "$BUILD/ExportOptions.plist" \
   "${AUTH[@]}"
 
-mkdir -p "$ROOT/artifacts"
-node "$ROOT/scripts/assert-ui-core.mjs" --out "artifacts/handcash-mobile-${MOBILE_VERSION}.ios.ui-core-pin.json"
 if [[ "$DESTINATION" == "upload" ]]; then
   echo "[build-ios] uploaded ${MOBILE_VERSION} — it appears in TestFlight once App Store Connect finishes processing"
 else

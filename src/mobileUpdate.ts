@@ -32,6 +32,7 @@ export type UpdateStatus = {
   availableVersion: string | null
   percent: number | null
   error: string | null
+  hint?: string | null
   canInstall: boolean
 }
 
@@ -57,6 +58,7 @@ let status: UpdateStatus = {
   canInstall: false,
 }
 let pendingRelease: PendingRelease | null = null
+let openedDownloadVersion: string | null = null
 let checkTimer: number | null = null
 let checkInFlight: Promise<UpdateStatus> | null = null
 let started = false
@@ -205,11 +207,15 @@ export async function checkMobileUpdates(opts?: {
         return { ...status }
       }
 
+      if (openedDownloadVersion !== pendingRelease.version) {
+        openedDownloadVersion = null
+      }
       setStatus({
         phase: 'available',
         availableVersion: pendingRelease.version,
         percent: null,
         error: null,
+        hint: null,
         canInstall: true,
       })
       return { ...status }
@@ -253,13 +259,15 @@ export async function downloadMobileUpdate(): Promise<UpdateStatus> {
     return { ...status }
   }
   try {
-    setStatus({ phase: 'downloading', percent: null, error: null, canInstall: true })
+    setStatus({ phase: 'downloading', percent: null, error: null, hint: null, canInstall: true })
     await openApkDownload(release)
+    openedDownloadVersion = release.version
     setStatus({
       phase: 'available',
       availableVersion: release.version,
       percent: null,
-      error: APK_HINT,
+      error: null,
+      hint: APK_HINT,
       canInstall: true,
     })
   } catch (err) {
@@ -275,6 +283,8 @@ export async function downloadMobileUpdate(): Promise<UpdateStatus> {
 }
 
 export async function installMobileUpdate(): Promise<void> {
+  if (!pendingRelease) return
+  if (openedDownloadVersion === pendingRelease.version) return
   await downloadMobileUpdate()
 }
 

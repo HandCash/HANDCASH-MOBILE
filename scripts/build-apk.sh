@@ -117,7 +117,7 @@ rotateApk() {
   # Android 6–8 keep the previous signer; Android 9+ trusts the next key via lineage.
   local apk="$1" lineage="$2"
   local old_ks="$3" old_alias="$4" old_store_env="$5" old_key_env="$6"
-  local next_ks="$7" next_alias="$8" next_pass="$9" old_sha="${10}" next_sha="${11}"
+  local next_ks="$7" next_alias="$8" next_pass_env="$9" old_sha="${10}" next_sha="${11}"
   local rotated="${apk}.rotated"
   [[ -f "$lineage" ]] || { echo "Missing signing lineage $lineage" >&2; exit 1; }
   [[ -f "$old_ks" ]] || { echo "Previous keystore $old_ks not found — rotation needs the key phones already trust" >&2; exit 1; }
@@ -125,7 +125,7 @@ rotateApk() {
   "$APKSIGNER" sign \
     --ks "$old_ks" --ks-key-alias "$old_alias" \
     --ks-pass "env:${old_store_env}" --key-pass "env:${old_key_env}" \
-    --next-signer --ks "$next_ks" --ks-key-alias "$next_alias" --ks-pass "pass:${next_pass}" \
+    --next-signer --ks "$next_ks" --ks-key-alias "$next_alias" --ks-pass "env:${next_pass_env}" \
     --lineage "$lineage" --rotation-min-sdk-version 28 \
     --out "$rotated" "$apk"
   mv -f "$rotated" "$apk"
@@ -150,9 +150,10 @@ if [[ "${HANDCASH_BUILD_TYPE:-release}" == "debug" ]]; then
   if [[ -f "$LAB_LINEAGE" && -f "$LAB_OLD_KS" && -f "$LAB_NEW_KS" ]]; then
     export HANDCASH_ANDROID_LAB_OLD_STORE_PASSWORD="${HANDCASH_ANDROID_LAB_OLD_STORE_PASSWORD:-android}"
     export HANDCASH_ANDROID_LAB_OLD_KEY_PASSWORD="${HANDCASH_ANDROID_LAB_OLD_KEY_PASSWORD:-android}"
+    export HANDCASH_ANDROID_LAB_NEW_STORE_PASSWORD="${HANDCASH_ANDROID_LAB_NEW_STORE_PASSWORD:-android}"
     rotateApk "$APK" "$LAB_LINEAGE" \
       "$LAB_OLD_KS" androiddebugkey HANDCASH_ANDROID_LAB_OLD_STORE_PASSWORD HANDCASH_ANDROID_LAB_OLD_KEY_PASSWORD \
-      "$LAB_NEW_KS" androiddebugkey android \
+      "$LAB_NEW_KS" androiddebugkey HANDCASH_ANDROID_LAB_NEW_STORE_PASSWORD \
       "$LAB_OLD_SHA" "$LAB_NEW_SHA"
   elif [[ -f "$LAB_LINEAGE" ]]; then
     echo "Lab lineage present but old keystore missing at $LAB_OLD_KS — APK will NOT upgrade installs signed with the previous key." >&2
@@ -167,11 +168,12 @@ else
   NEXT_SHA="${HANDCASH_ANDROID_NEXT_CERT_SHA256:-4a0dae371b99461cc6db57c63d7105cb9ffde34d3bb6b3f4dbfaa148442d8c4e}"
   NEXT_PASS="${HANDCASH_ANDROID_NEXT_STORE_PASSWORD:-$(security find-generic-password -s handcash-android-release -a "$NEXT_ALIAS" -w 2>/dev/null || true)}"
   [[ -n "$NEXT_PASS" ]] || { echo "Release key password not in env or Keychain (handcash-android-release)" >&2; exit 1; }
+  export HANDCASH_ANDROID_NEXT_STORE_PASSWORD="$NEXT_PASS"
   : "${HANDCASH_ANDROID_KEY_PASSWORD:?Release requires key password}"
   expected=$(printf '%s' "$HANDCASH_ANDROID_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
   rotateApk "$APK" "$LINEAGE" \
     "$HANDCASH_ANDROID_KEYSTORE" "$HANDCASH_ANDROID_KEY_ALIAS" HANDCASH_ANDROID_STORE_PASSWORD HANDCASH_ANDROID_KEY_PASSWORD \
-    "$NEXT_KS" "$NEXT_ALIAS" "$NEXT_PASS" \
+    "$NEXT_KS" "$NEXT_ALIAS" HANDCASH_ANDROID_NEXT_STORE_PASSWORD \
     "$expected" "$NEXT_SHA"
 fi
 mkdir -p "$ROOT/artifacts"

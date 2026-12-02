@@ -40,7 +40,7 @@ public class Brc100LocalBridgePlugin extends Plugin {
     private static final int PORT = 3321;
     private static final long REQUEST_TIMEOUT_MS = 120_000L;
     private static final String DISCOVERY_VERSION_JSON =
-            "{\"version\":\"HandCash Mobile 0.1.0\"}";
+            "{\"version\":\"HandCash Mobile " + BuildConfig.VERSION_NAME + "\"}";
 
     private final List<ServerSocket> serverSockets = new ArrayList<>();
     private ExecutorService acceptPool;

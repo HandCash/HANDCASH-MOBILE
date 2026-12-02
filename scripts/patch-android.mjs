@@ -14,6 +14,7 @@ const gradlePath = path.join(androidRoot, 'app/build.gradle')
 const nativeRoot = path.join(mobileRoot, 'native-android')
 const keystorePath = path.join(nativeRoot, 'handcash-lab.keystore')
 const rulesPath = path.join(androidRoot, 'app/src/main/res/xml/data_extraction_rules.xml')
+const networkSecurityPath = path.join(androidRoot, 'app/src/main/res/xml/network_security_config.xml')
 const FGS_SUBTYPE =
   'Self-custody wallet: answers local BRC-100 wallet requests from other apps on 127.0.0.1 while unlocked'
 
@@ -32,7 +33,19 @@ function write(p, src) {
   fs.writeFileSync(p, src)
 }
 
-function patchManifest(src) {
+export function computeVersionCode(version) {
+  const parts = String(version).split('.').map(Number)
+  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new Error(`invalid semver: ${version}`)
+  }
+  if (parts[1] >= 1000 || parts[2] >= 10000) {
+    throw new Error(`semver component out of range for versionCode: ${version}`)
+  }
+  // Strictly monotonic and > legacy 920 (0.1.820); supports up to 999 minors and 9,999 patches.
+  return parts[0] * 10_000_000 + parts[1] * 10_000 + parts[2]
+}
+
+export function patchManifest(src) {
   let m = src
   if (!m.includes('android.permission.CAMERA')) {
     m = m.replace(
@@ -100,8 +113,11 @@ function patchManifest(src) {
     </application>`,
     )
   }
-  if (!m.includes('usesCleartextTraffic')) {
-    m = m.replace(/<application/, '<application android:usesCleartextTraffic="true"')
+  // Scope cleartext HTTP strictly to loopback (:3321 BRC-100 bridge) via
+  // network_security_config instead of allowing cleartext globally.
+  m = m.replace(/\s+android:usesCleartextTraffic="true"/g, '')
+  if (!m.includes('android:networkSecurityConfig=')) {
+    m = m.replace(/<application/, '<application android:networkSecurityConfig="@xml/network_security_config"')
   }
   // Vendor-neutral BRC schemes the wallet claims from the OS. Must stay in step
   // with `decideWalletDeepLink` — a scheme declared here but refused there just
@@ -143,7 +159,7 @@ $1</activity>`,
   return m
 }
 
-function patchGradle(src, version, versionCode) {
+export function patchGradle(src, version, versionCode) {
   let g = src
   g = g.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
   g = g.replace(/versionName\s+"[^"]+"/, `versionName "${version}"`)
@@ -236,6 +252,21 @@ function ensureDataExtractionRules() {
   )
 }
 
+function ensureNetworkSecurityConfig() {
+  write(
+    networkSecurityPath,
+    `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
+`,
+  )
+}
+
 function ensureLabKeystore() {
   if (fs.existsSync(keystorePath)) return true
   const fromEnv = process.env.HANDCASH_ANDROID_LAB_KEYSTORE?.trim()
@@ -247,48 +278,54 @@ function ensureLabKeystore() {
   return false
 }
 
-const mobilePkg = JSON.parse(read(path.join(mobileRoot, 'package.json')))
-const version = mobilePkg.version
-const parts = version.split('.').map(Number)
-const versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2]
+function main() {
+  const mobilePkg = JSON.parse(read(path.join(mobileRoot, 'package.json')))
+  const version = mobilePkg.version
+  const versionCode = computeVersionCode(version)
 
-const hasKeystore = ensureLabKeystore()
-if (!hasKeystore) {
-  console.warn(
-    `[patch-android] WARNING: ${keystorePath} missing — debug APK will use this machine's ~/.android/debug.keystore.`,
-  )
-  console.warn(
-    '[patch-android] Debug signer is local; releases require HANDCASH_ANDROID_KEYSTORE and the expected certificate fingerprint.',
-  )
-  console.warn(
-    '[patch-android] Fix: on Mac run  bash scripts/export-lab-keystore.sh',
-  )
-  console.warn('[patch-android]       (copies ~/.android/debug.keystore — same key your Mac builds use)')
-  console.warn('[patch-android]       copy that file to Linux, rebuild, or uninstall the old app first.')
-}
-
-write(manifestPath, patchManifest(read(manifestPath)))
-write(gradlePath, patchGradle(read(gradlePath), version, versionCode))
-ensureDataExtractionRules()
-
-const nativeDst = path.join(androidRoot, 'app/src/main/java/io/handcash/mobile')
-// `android/` persists between builds, so a source deleted here would otherwise
-// keep compiling from the last copy.
-const RETIRED_NATIVE = ['DappBrowserActivity.java', 'DappBrowserPlugin.java', 'DirectSessionPlugin.java']
-for (const name of RETIRED_NATIVE) {
-  fs.rmSync(path.join(nativeDst, name), { force: true })
-}
-if (fs.existsSync(nativeRoot) && fs.existsSync(nativeDst)) {
-  for (const name of fs.readdirSync(nativeRoot)) {
-    if (!name.endsWith('.java')) continue
-    fs.copyFileSync(path.join(nativeRoot, name), path.join(nativeDst, name))
+  const hasKeystore = ensureLabKeystore()
+  if (!hasKeystore) {
+    console.warn(
+      `[patch-android] WARNING: ${keystorePath} missing — debug APK will use this machine's ~/.android/debug.keystore.`,
+    )
+    console.warn(
+      '[patch-android] Debug signer is local; releases require HANDCASH_ANDROID_KEYSTORE and the expected certificate fingerprint.',
+    )
+    console.warn(
+      '[patch-android] Fix: on Mac run  bash scripts/export-lab-keystore.sh',
+    )
+    console.warn('[patch-android]       (copies ~/.android/debug.keystore — same key your Mac builds use)')
+    console.warn('[patch-android]       copy that file to Linux, rebuild, or uninstall the old app first.')
   }
+
+  write(manifestPath, patchManifest(read(manifestPath)))
+  write(gradlePath, patchGradle(read(gradlePath), version, versionCode))
+  ensureDataExtractionRules()
+  ensureNetworkSecurityConfig()
+
+  const nativeDst = path.join(androidRoot, 'app/src/main/java/io/handcash/mobile')
+  // `android/` persists between builds, so a source deleted here would otherwise
+  // keep compiling from the last copy.
+  const RETIRED_NATIVE = ['DappBrowserActivity.java', 'DappBrowserPlugin.java', 'DirectSessionPlugin.java']
+  for (const name of RETIRED_NATIVE) {
+    fs.rmSync(path.join(nativeDst, name), { force: true })
+  }
+  if (fs.existsSync(nativeRoot) && fs.existsSync(nativeDst)) {
+    for (const name of fs.readdirSync(nativeRoot)) {
+      if (!name.endsWith('.java')) continue
+      fs.copyFileSync(path.join(nativeRoot, name), path.join(nativeDst, name))
+    }
+  }
+
+  const resSrc = path.join(nativeRoot, 'res')
+  const resDst = path.join(androidRoot, 'app/src/main/res')
+  if (fs.existsSync(resSrc) && fs.existsSync(resDst)) {
+    fs.cpSync(resSrc, resDst, { recursive: true })
+  }
+
+  console.log(`[patch-android] ok v${version} (${versionCode}) keystore=${hasKeystore ? 'lab' : 'local-debug'}`)
 }
 
-const resSrc = path.join(nativeRoot, 'res')
-const resDst = path.join(androidRoot, 'app/src/main/res')
-if (fs.existsSync(resSrc) && fs.existsSync(resDst)) {
-  fs.cpSync(resSrc, resDst, { recursive: true })
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main()
 }
-
-console.log(`[patch-android] ok v${version} (${versionCode}) keystore=${hasKeystore ? 'lab' : 'local-debug'}`)

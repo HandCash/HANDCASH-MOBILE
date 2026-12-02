@@ -2,7 +2,7 @@
 
 **Same wallet UI core as Desktop** — this shell mounts `@handcash/wallet-ui` (`HANDCASH-DESKTOP/src`) inside Capacitor with a thin `window.handcash` bridge.
 
-Three parts: **UI core** · **Desktop shell** · **Mobile shell** — see [`../docs/handcash-three-parts.md`](../docs/handcash-three-parts.md).
+Three parts: **UI core** · **Desktop shell** · **Mobile shell** — see [`docs/handcash-three-parts.md`](docs/handcash-three-parts.md).
 
 Requires sibling checkout:
 
@@ -66,9 +66,6 @@ silent install or an app-store update. Keep the existing app installed: producti
 signing lineage is intended to update it in place without deleting its wallet data.
 Do not uninstall to resolve a signer mismatch.
 
-See [current release preparation](docs/mobile-update-release-preparation.md) for
-candidate verification and the pending shared pairing handoff.
-
 ## iOS (TestFlight)
 
 Same shell, second native platform: `ios/` is generated and gitignored like
@@ -89,7 +86,7 @@ export HANDCASH_ASC_ISSUER_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 npm run ios:testflight   # archive + upload; `npm run ios` exports an .ipa instead
 ```
 
-The build number is the Android versionCode (`major*10000 + minor*100 + patch`),
+The build number is the Android versionCode (`major*10000000 + minor*10000 + patch`),
 so every version bump is a valid new TestFlight build. Answer
 `HANDCASH_IOS_USES_NON_EXEMPT_ENCRYPTION=false|true` once export compliance is
 settled to skip the per-build question.

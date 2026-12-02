@@ -1,6 +1,6 @@
 /**
  * Capacitor Keyboard — scroll focused fields; do not resize/shrink the WebView.
- * Android soft input is adjustPan (set in build-apk.sh) so the OS shifts the
+ * Android soft input is adjustPan (set in scripts/patch-android.mjs) so the OS shifts the
  * window up without compressing flex layouts.
  */
 import { Capacitor } from '@capacitor/core'

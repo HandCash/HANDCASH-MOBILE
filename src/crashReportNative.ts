@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { appendAppLog } from '@desktop/wallet/appLog'
+import { appendAppLog } from '@handcash/wallet-ui/wallet/appLog'
+import { errMsg } from './nativeResult'
 
 type CrashReportPlugin = {
   takeReport(): Promise<{ report: string }>
@@ -22,7 +23,7 @@ export async function drainNativeCrashReport(): Promise<void> {
   } catch (err) {
     appendAppLog(
       'warn',
-      `[native-crash] report unreadable: ${err instanceof Error ? err.message : String(err)}`,
+      `[native-crash] report unreadable: ${errMsg(err)}`,
     )
   }
 }

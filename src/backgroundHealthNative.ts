@@ -1,5 +1,5 @@
 import { registerPlugin } from '@capacitor/core'
-import { appendAppLog } from '@desktop/wallet/appLog'
+import { appendAppLog } from '@handcash/wallet-ui/wallet/appLog'
 import { backgroundStalled, describeBackgroundHealth, type BackgroundHealthReport } from './backgroundHealth'
 import { errMsg } from './nativeResult'
 

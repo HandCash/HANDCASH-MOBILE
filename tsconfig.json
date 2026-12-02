@@ -23,9 +23,6 @@
       "@/*": [
         "../HANDCASH-DESKTOP/src/*"
       ],
-      "@desktop/*": [
-        "../HANDCASH-DESKTOP/src/*"
-      ],
       "@handcash/wallet-ui": [
         "../HANDCASH-DESKTOP/src/App.tsx"
       ],

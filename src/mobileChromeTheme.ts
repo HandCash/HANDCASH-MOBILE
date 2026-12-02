@@ -35,7 +35,9 @@ async function syncNativeChrome(mode: ResolvedColorMode, color: string): Promise
   if (!Capacitor.isNativePlatform()) return
   try {
     const { StatusBar, Style } = await import('@capacitor/status-bar')
-    await StatusBar.setBackgroundColor({ color })
+    if (Capacitor.getPlatform() === 'android') {
+      await StatusBar.setBackgroundColor({ color })
+    }
     // `Style` names the background the bar sits on, not the icon colour:
     // `Style.Light` draws dark icons for a light sheet, `Style.Dark` draws light
     // icons for the black sheet. Reading them as icon colours inverts both modes.

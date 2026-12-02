@@ -98,7 +98,7 @@ export default defineConfig({
       // `<Profiler onRender>` is a no-op in the plain production build; the
       // profiling build keeps it so `[render]` lines name the slow surface.
       { find: /^react-dom\/client$/, replacement: 'react-dom/profiling' },
-      // Named UI core — same tree as @desktop (legacy alias kept for gradual migrate).
+      // Named UI core — single alias for sibling Desktop sources.
       {
         find: /^@handcash\/wallet-ui\/(.*)/,
         replacement: path.join(DESKTOP_SRC, '$1'),
@@ -107,8 +107,6 @@ export default defineConfig({
         find: /^@handcash\/wallet-ui$/,
         replacement: path.join(DESKTOP_SRC, 'App.tsx'),
       },
-      // Resolve Desktop app modules from the sibling repo.
-      { find: /^@desktop\/(.*)/, replacement: path.join(DESKTOP_SRC, '$1') },
       // Prefer Mobile node_modules when bundling Desktop sources (Desktop
       // node_modules may be absent during a parallel/clean mobile-only build).
       // Exact-match only — prefix aliases break @bsv/sdk package exports
@@ -156,13 +154,11 @@ export default defineConfig({
       'react-dom',
       '@bsv/sdk',
       '@handcash/wallet-engine',
-      'html5-qrcode',
       '@zxing/browser',
       '@zxing/library',
       'qrcode',
       'buffer',
       'events',
-      'scrypt-ts',
     ],
     exclude: [...(aeonUiOptimizeDeps().exclude ?? []), '@bsv/verifast'],
   },

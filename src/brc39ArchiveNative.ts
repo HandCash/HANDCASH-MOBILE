@@ -1,5 +1,5 @@
 import { registerPlugin } from '@capacitor/core'
-import type { LocalBrc39ArchiveMeta } from '@desktop/wallet/brc39LocalArchive'
+import type { LocalBrc39ArchiveMeta } from '@handcash/wallet-ui/wallet/brc39LocalArchive'
 const Archive = registerPlugin<{
   append(args: { identityKey: string; bytesBase64: string; exportedAt?: number }): Promise<{ created: boolean; meta: LocalBrc39ArchiveMeta }>
   list(args: { identityKey: string }): Promise<{ snapshots: LocalBrc39ArchiveMeta[] }>

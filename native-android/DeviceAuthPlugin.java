@@ -299,6 +299,33 @@ public class DeviceAuthPlugin extends Plugin {
         }
     }
 
+    private static final class KeySelection {
+        final SecretKey key;
+        final boolean strongBox;
+
+        KeySelection(SecretKey key, boolean strongBox) {
+            this.key = key;
+            this.strongBox = strongBox;
+        }
+    }
+
+    private KeySelection createKeyPreferStrongBox() throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                SecretKey key = generateAesKey(true);
+                Log.i(TAG, "Device unlock key created in StrongBox");
+                return new KeySelection(key, true);
+            } catch (StrongBoxUnavailableException e) {
+                Log.i(TAG, "StrongBox unavailable — falling back to TEE", e);
+            } catch (Exception e) {
+                Log.i(TAG, "StrongBox request failed — falling back to TEE: " + e.getMessage());
+            }
+        }
+        SecretKey key = generateAesKey(false);
+        Log.i(TAG, "Device unlock key created in TEE");
+        return new KeySelection(key, false);
+    }
+
     private SecretKey getOrCreateKey(boolean createIfMissing) throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
@@ -315,26 +342,19 @@ public class DeviceAuthPlugin extends Plugin {
         if (!createIfMissing) {
             throw new IllegalStateException("No device unlock key enrolled");
         }
-        return createKeyPreferStrongBox();
+        return createKeyPreferStrongBox().key;
     }
 
-    private SecretKey createKeyPreferStrongBox() throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                SecretKey key = generateAesKey(true);
-                prefs().edit().putBoolean(PREF_STRONGBOX, true).apply();
-                Log.i(TAG, "Device unlock key created in StrongBox");
-                return key;
-            } catch (StrongBoxUnavailableException e) {
-                Log.i(TAG, "StrongBox unavailable — falling back to TEE", e);
-            } catch (Exception e) {
-                Log.i(TAG, "StrongBox request failed — falling back to TEE: " + e.getMessage());
+    private KeySelection getOrCreateEnrollKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) {
+            SecretKey existing = (SecretKey) ks.getKey(KEY_ALIAS, null);
+            if (existing != null) {
+                return new KeySelection(existing, probeStrongBoxForKey(existing));
             }
         }
-        SecretKey key = generateAesKey(false);
-        prefs().edit().putBoolean(PREF_STRONGBOX, false).apply();
-        Log.i(TAG, "Device unlock key created in TEE");
-        return key;
+        return createKeyPreferStrongBox();
     }
 
     private SecretKey generateAesKey(boolean strongBox) throws Exception {
@@ -361,14 +381,23 @@ public class DeviceAuthPlugin extends Plugin {
 
     private boolean probeStrongBox() {
         try {
-            SecretKey key = getOrCreateKey(false);
-            SecretKeyFactory factory =
-                    SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
-            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            return probeStrongBoxForKey(getOrCreateKey(false));
+        } catch (Exception e) {
+            return prefs().getBoolean(PREF_STRONGBOX, false);
+        }
+    }
+
+    private boolean probeStrongBoxForKey(SecretKey key) {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SecretKeyFactory factory =
+                        SecretKeyFactory.getInstance(key.getAlgorithm(), "AndroidKeyStore");
+                KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
                 return info.getSecurityLevel() == KeyProperties.SECURITY_LEVEL_STRONGBOX;
             }
-            return info.isInsideSecureHardware();
+            // API 28-30 has no KeyInfo.getSecurityLevel(); isInsideSecureHardware()
+            // is true for both TEE and StrongBox, so use the recorded creation state.
+            return prefs().getBoolean(PREF_STRONGBOX, false);
         } catch (Exception e) {
             return prefs().getBoolean(PREF_STRONGBOX, false);
         }
@@ -389,11 +418,18 @@ public class DeviceAuthPlugin extends Plugin {
 
     private void promptAndEnroll(PluginCall call, String secret) {
         try {
-            clearStored();
-            SecretKey key = getOrCreateKey(true);
-            boolean strongBox = prefs().getBoolean(PREF_STRONGBOX, false);
+            // Keep any previously enrolled secret intact until biometric encryption
+            // succeeds; cancelling or failing enrollment must not wipe device unlock.
+            KeySelection selection = getOrCreateEnrollKey();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, key);
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, selection.key);
+            } catch (android.security.keystore.KeyPermanentlyInvalidatedException e) {
+                deleteAlias(KEY_ALIAS);
+                selection = createKeyPreferStrongBox();
+                cipher.init(Cipher.ENCRYPT_MODE, selection.key);
+            }
+            final boolean strongBox = selection.strongBox;
             Executor executor = ContextCompat.getMainExecutor(getContext());
             BiometricPrompt prompt =
                     new BiometricPrompt(
@@ -419,6 +455,8 @@ public class DeviceAuthPlugin extends Plugin {
                                                         PREF_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
                                                 .putBoolean(PREF_STRONGBOX, strongBox)
                                                 .apply();
+                                        deleteAlias(KEY_ALIAS_V2);
+                                        deleteAlias(KEY_ALIAS_LEGACY);
                                         JSObject ret = new JSObject();
                                         ret.put("ok", true);
                                         ret.put("strongBox", strongBox);

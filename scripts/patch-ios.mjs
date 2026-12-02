@@ -84,11 +84,24 @@ function patchBuildSettings(project, version, build, team) {
   return p
 }
 
-function patchInfo(src) {
+export function computeBuildNumber(version) {
+  const parts = String(version).split('.').map(Number)
+  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new Error(`invalid semver: ${version}`)
+  }
+  if (parts[1] >= 1000 || parts[2] >= 10000) {
+    throw new Error(`semver component out of range for build number: ${version}`)
+  }
+  // Same formula as Android versionCode; strictly monotonic and > legacy 920.
+  return parts[0] * 10_000_000 + parts[1] * 10_000 + parts[2]
+}
+
+export function patchInfo(src) {
   const info = plist.parse(src)
-  info.CFBundleDisplayName = 'HandCash'
+  info.CFBundleDisplayName = 'HandCash Mobile'
   info.NSFaceIDUsageDescription = 'Face ID unlocks your HandCash wallet on this iPhone.'
   info.NSCameraUsageDescription = 'The camera scans payment and pairing QR codes.'
+  info.NSMicrophoneUsageDescription = 'The microphone is used for voice calls in HandCash.'
   info.NSPhotoLibraryAddUsageDescription = 'HandCash saves QR codes and item images you choose to Photos.'
   // Vendor-neutral BRC schemes the wallet claims from the OS. Must stay in step
   // with `decideWalletDeepLink` and patch-android.mjs.
@@ -137,26 +150,31 @@ function copyArt() {
   }
 }
 
-if (!fs.existsSync(appRoot)) die('ios/ is missing; run `npx cap add ios --packagemanager SPM` first')
+function main() {
+  if (!fs.existsSync(appRoot)) die('ios/ is missing; run `npx cap add ios --packagemanager SPM` first')
 
-const mobilePkg = JSON.parse(read(path.join(mobileRoot, 'package.json')))
-const version = mobilePkg.version
-const parts = version.split('.').map(Number)
-// Same number as the Android versionCode; App Store Connect needs it to grow per upload.
-const build = parts[0] * 10000 + parts[1] * 100 + parts[2]
-const team = process.env.HANDCASH_IOS_TEAM_ID?.trim() || ''
+  const mobilePkg = JSON.parse(read(path.join(mobileRoot, 'package.json')))
+  const version = mobilePkg.version
+  // Same number as the Android versionCode; App Store Connect needs it to grow per upload.
+  const build = computeBuildNumber(version)
+  const team = process.env.HANDCASH_IOS_TEAM_ID?.trim() || ''
 
-const sources = fs.readdirSync(nativeRoot).filter((name) => name.endsWith('.swift')).sort()
-for (const name of sources) fs.copyFileSync(path.join(nativeRoot, name), path.join(appRoot, name))
+  const sources = fs.readdirSync(nativeRoot).filter((name) => name.endsWith('.swift')).sort()
+  for (const name of sources) fs.copyFileSync(path.join(nativeRoot, name), path.join(appRoot, name))
 
-let project = read(projectPath)
-project = addSources(project, sources)
-project = patchBuildSettings(project, version, build, team)
-fs.writeFileSync(projectPath, project)
-fs.writeFileSync(infoPath, patchInfo(read(infoPath)))
-const storyboard = patchStoryboard(read(storyboardPath))
-if (!storyboard.includes(`customClass="${HOST_CLASS}"`)) die('Main.storyboard has no CAPBridgeViewController scene to replace')
-fs.writeFileSync(storyboardPath, storyboard)
-copyArt()
+  let project = read(projectPath)
+  project = addSources(project, sources)
+  project = patchBuildSettings(project, version, build, team)
+  fs.writeFileSync(projectPath, project)
+  fs.writeFileSync(infoPath, patchInfo(read(infoPath)))
+  const storyboard = patchStoryboard(read(storyboardPath))
+  if (!storyboard.includes(`customClass="${HOST_CLASS}"`)) die('Main.storyboard has no CAPBridgeViewController scene to replace')
+  fs.writeFileSync(storyboardPath, storyboard)
+  copyArt()
 
-console.log(`[patch-ios] ok v${version} (${build}) bundle=${BUNDLE_ID} team=${team || 'unset'} sources=${sources.length}`)
+  console.log(`[patch-ios] ok v${version} (${build}) bundle=${BUNDLE_ID} team=${team || 'unset'} sources=${sources.length}`)
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main()
+}

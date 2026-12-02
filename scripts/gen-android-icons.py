@@ -117,8 +117,19 @@ def main() -> None:
     if not SOURCE.exists():
         raise SystemExit(f'missing icon source: {SOURCE}')
 
+    # Only clear generated launcher/splash outputs so hand-authored resources
+    # like drawable/ic_stat_handcash.xml are preserved across regenerations.
     if RES.exists():
-        shutil.rmtree(RES)
+        for directory in RES.glob('mipmap-*'):
+            if directory.is_dir():
+                shutil.rmtree(directory)
+        for directory in SPLASH_SIZES:
+            splash_file = RES / directory / 'splash.png'
+            if splash_file.exists():
+                splash_file.unlink()
+        bg_file = RES / 'values' / 'ic_launcher_background.xml'
+        if bg_file.exists():
+            bg_file.unlink()
     mark = load_mark()
 
     for density, size in LAUNCHER_SIZES.items():

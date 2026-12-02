@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+concurrency:
+  group: ci-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout mobile repo
+        uses: actions/checkout@v4
+        with:
+          path: HANDCASH-MOBILE
+
+      - name: Read pinned Desktop source
+        id: core
+        run: echo "sha=$(node -p "require('./HANDCASH-MOBILE/ui-core-source.json').gitSha")" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Desktop UI core sibling
+        uses: actions/checkout@v4
+        with:
+          repository: HandCash/HANDCASH-DESKTOP
+          path: HANDCASH-DESKTOP
+          ref: ${{ steps.core.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            HANDCASH-MOBILE/package-lock.json
+            HANDCASH-DESKTOP/package-lock.json
+
+      - name: Install Desktop deps
+        working-directory: HANDCASH-DESKTOP
+        run: npm ci
+
+      - name: Install Mobile deps
+        working-directory: HANDCASH-MOBILE
+        run: npm ci
+
+      - name: Verify UI-core pin
+        working-directory: HANDCASH-MOBILE
+        run: npm run assert:ui-core
+
+      - name: Run Mobile tests
+        working-directory: HANDCASH-MOBILE
+        run: npm test
+
+      - name: Typecheck
+        working-directory: HANDCASH-MOBILE
+        run: npm run typecheck

@@ -1,7 +1,8 @@
 import { App as CapacitorApp } from '@capacitor/app'
-import { appendAppLog } from '@desktop/wallet/appLog'
-import { decideWalletDeepLink } from '@desktop/wallet/deepLink'
-import { openSendFlow } from '@desktop/wallet/navStore'
+import { Capacitor } from '@capacitor/core'
+import { appendAppLog } from '@handcash/wallet-ui/wallet/appLog'
+import { decideWalletDeepLink } from '@handcash/wallet-ui/wallet/deepLink'
+import { openSendFlow } from '@handcash/wallet-ui/wallet/navStore'
 import { nativeBringToFront } from './deviceAuthNative'
 
 /**
@@ -26,7 +27,7 @@ export function installDeepLinks(): void {
     }
     appendAppLog('info', `[deep-link] ${source} opened Send (${decision.kind})`)
     openSendFlow(decision.uri)
-    void nativeBringToFront()
+    if (Capacitor.getPlatform() === 'android') void nativeBringToFront()
   }
 
   void CapacitorApp.addListener('appUrlOpen', (event) => {

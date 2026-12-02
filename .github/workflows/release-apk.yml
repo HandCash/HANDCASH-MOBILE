@@ -86,6 +86,10 @@ jobs:
         working-directory: HANDCASH-DESKTOP
         run: npm ci
 
+      - name: Run Mobile tests
+        working-directory: HANDCASH-MOBILE
+        run: npm ci && npm test
+
       - name: Restore production signing keys
         env:
           PARENT_BASE64: ${{ secrets.HANDCASH_ANDROID_KEYSTORE_BASE64 }}
@@ -104,9 +108,8 @@ jobs:
           }
           printf '%s' "$PARENT_BASE64" | base64 --decode > "$RUNNER_TEMP/handcash-parent.keystore"
           chmod 600 "$RUNNER_TEMP/handcash-parent.keystore"
-          mkdir -p "$HOME/.handcash/android-signing"
-          printf '%s' "$NEXT_BASE64" | base64 --decode > "$HOME/.handcash/android-signing/handcash-release.p12"
-          chmod 600 "$HOME/.handcash/android-signing/handcash-release.p12"
+          printf '%s' "$NEXT_BASE64" | base64 --decode > "$RUNNER_TEMP/handcash-release.p12"
+          chmod 600 "$RUNNER_TEMP/handcash-release.p12"
 
       - name: Build APK
         working-directory: HANDCASH-MOBILE
@@ -117,7 +120,7 @@ jobs:
           HANDCASH_ANDROID_KEY_ALIAS: ${{ secrets.HANDCASH_ANDROID_KEY_ALIAS }}
           HANDCASH_ANDROID_KEY_PASSWORD: ${{ secrets.HANDCASH_ANDROID_KEY_PASSWORD }}
           HANDCASH_ANDROID_CERT_SHA256: ${{ secrets.HANDCASH_ANDROID_CERT_SHA256 }}
-          HANDCASH_ANDROID_NEXT_KEYSTORE: /home/runner/.handcash/android-signing/handcash-release.p12
+          HANDCASH_ANDROID_NEXT_KEYSTORE: ${{ runner.temp }}/handcash-release.p12
           HANDCASH_ANDROID_NEXT_STORE_PASSWORD: ${{ secrets.HANDCASH_ANDROID_NEXT_STORE_PASSWORD }}
           HANDCASH_ANDROID_NEXT_KEY_ALIAS: ${{ secrets.HANDCASH_ANDROID_NEXT_KEY_ALIAS }}
           HANDCASH_ANDROID_NEXT_CERT_SHA256: ${{ secrets.HANDCASH_ANDROID_NEXT_CERT_SHA256 }}

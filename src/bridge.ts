@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import { nativeArchiveBrc39 } from './brc39ArchiveNative'
 /**
  * Capacitor stand-in for Electron `window.handcash`.
@@ -33,8 +34,8 @@ import {
 } from './mobileUpdate'
 import { nativeSaveImageToGallery } from './saveImageNative'
 import { nativeShareText } from './shareTextNative'
-import { formatAppLogs, installAppLogCapture } from '@desktop/wallet/appLog'
-import { shouldWipeHandcashKey } from '@desktop/wallet/wipePolicy'
+import { formatAppLogs, installAppLogCapture } from '@handcash/wallet-ui/wallet/appLog'
+import { shouldWipeHandcashKey } from '@handcash/wallet-ui/wallet/wipePolicy'
 import {
   durableStoreBridge,
   moveOriginStorageIntoNative,
@@ -91,10 +92,9 @@ function applyBridgeHttpUrl(httpUrl: string | null, offlineError: string): Bridg
   return bridgeStatus
 }
 
-function detectPlatform(): string {
-  const ua = navigator.userAgent.toLowerCase()
-  if (ua.includes('android')) return 'android'
-  if (ua.includes('iphone') || ua.includes('ipad')) return 'ios'
+function detectPlatform(): 'android' | 'ios' | 'web' {
+  const p = Capacitor.getPlatform()
+  if (p === 'android' || p === 'ios') return p
   return 'web'
 }
 
@@ -125,10 +125,10 @@ export function installMobileBridge(): void {
   if (window.handcash) return
 
   const platform = detectPlatform()
-  // iOS has no local BRC-100 server, no native app-tab guest and no sideload
-  // updates (TestFlight / App Store deliver builds). The core treats each
-  // missing bridge method as "not on this shell".
-  const ios = platform === 'ios'
+  // Only Android has the local BRC-100 server, native app-tab guest, window
+  // focus handoff, and sideload updates (iOS uses TestFlight / App Store; web
+  // has no native plugins). The core treats each omitted method as unsupported.
+  const android = platform === 'android'
   const durable = nativeDurableStore()
   let originMove: OriginMove | null = null
   let originMoveMs = 0
@@ -152,11 +152,6 @@ export function installMobileBridge(): void {
       platform,
     }),
     getBridgeStatus: async () => bridgeStatus,
-    restartBridge: async () => {
-      await stopNativeBrc100Bridge()
-      const httpUrl = await startNativeBrc100Bridge()
-      return applyBridgeHttpUrl(httpUrl, 'Could not start local BRC-100 bridge')
-    },
     onBridgeStatus: (handler: (status: BridgeStatus) => void) => {
       bridgeListeners.add(handler)
       handler(bridgeStatus)
@@ -164,47 +159,52 @@ export function installMobileBridge(): void {
         bridgeListeners.delete(handler)
       }
     },
-    onHttpRequest: (handler: (event: HttpRequestEvent) => void) => {
-      httpListeners.add(handler)
-      return () => {
-        httpListeners.delete(handler)
-      }
-    },
-    onHttpRequestCancelled: () => () => undefined,
-    respondHttp: (response: HttpResponseEvent) => {
-      void respondNativeBrc100({
-        requestId: response.request_id,
-        status: response.status,
-        body: response.body,
-      })
-    },
-    notePromptOpen: (open: boolean, requestId?: number) => {
-      void noteNativeBrc100PromptOpen(open, requestId)
-      noteAppBrowserPromptOpen(open)
-    },
-    focusWindow: async () => {
-      await nativeBringToFront()
-    },
-    // Android only: iOS never raises the wallet over another app, so there is
-    // nothing to give back.
-    ...(ios
-      ? {}
-      : {
+    // Android only: local BRC-100 bridge, prompt focus handoff, and in-app
+    // browser guest tabs have no iOS or web native backing.
+    ...(android
+      ? {
+          restartBridge: async () => {
+            await stopNativeBrc100Bridge()
+            const httpUrl = await startNativeBrc100Bridge()
+            return applyBridgeHttpUrl(httpUrl, 'Could not start local BRC-100 bridge')
+          },
+          onHttpRequest: (handler: (event: HttpRequestEvent) => void) => {
+            httpListeners.add(handler)
+            return () => {
+              httpListeners.delete(handler)
+            }
+          },
+          respondHttp: (response: HttpResponseEvent) => {
+            void respondNativeBrc100({
+              requestId: response.request_id,
+              status: response.status,
+              body: response.body,
+            })
+          },
+          notePromptOpen: (open: boolean, requestId?: number) => {
+            void noteNativeBrc100PromptOpen(open, requestId)
+            noteAppBrowserPromptOpen(open)
+          },
+          focusWindow: async () => {
+            await nativeBringToFront()
+          },
           releasePromptFocus: async () => {
             if (await nativeReleasePromptFocus()) console.info('[prompt] returned to the app that asked')
           },
-        }),
+          // The core's browser panel draws app tabs through a native WebView laid
+          // over it, as Desktop does with `<webview>`. `openExternal` is Chrome.
+          appBrowserGuest: nativeAppBrowserGuest(),
+        }
+      : {}),
     // Must leave the app, like Desktop's shell.openExternal. `window.open`
     // from this WebView is not a handoff — Android may swallow it or render
     // the page in a wallet-owned surface Desktop has no equivalent of.
     openExternal: async (url: string) => {
       const opened = await nativeOpenSystemBrowser(url)
-      if (opened.ok) return
-      window.open(url, '_blank', 'noopener,noreferrer')
+      if (!opened.ok) {
+        throw new Error(opened.error || 'Could not open external link')
+      }
     },
-    // The core's browser panel draws app tabs through a native WebView laid
-    // over it, as Desktop does with `<webview>`. `openExternal` is Chrome.
-    ...(ios ? {} : { appBrowserGuest: nativeAppBrowserGuest() }),
     getLogInfo: async () => ({ file: null, dir: null }),
     openLogs: async () => ({ ok: false as const, error: 'Finder reveal is Desktop-only' }),
     readLogs: async () => {
@@ -217,11 +217,6 @@ export function installMobileBridge(): void {
       }
     },
     uploadLogs: async () => ({ ok: false as const, error: 'Log upload is Desktop-only' }),
-    startDeviceLink: async () => ({
-      ok: false as const,
-      error: 'Use embedded QR link on mobile',
-    }),
-    stopDeviceLink: async () => ({ ok: true as const }),
     // Only when the native file store is really there. Answering these without
     // one made the core treat this shell as the owner of a file store: every
     // write reported success, values over the small-key mirror cap reached no
@@ -268,8 +263,7 @@ export function installMobileBridge(): void {
       ok: false as const,
       error: 'Screenshot copy is Desktop-only',
     }),
-    onScreenshotCopied: () => () => undefined,
-    ...(ios ? {} : sideloadUpdates),
+    ...(android ? sideloadUpdates : {}),
   }
 
   Object.defineProperty(window, 'handcash', {
@@ -292,8 +286,13 @@ export function installMobileBridge(): void {
     }
   }
 
-  if (ios) {
-    applyBridgeHttpUrl(null, 'The local BRC-100 bridge is not available on iPhone yet')
+  if (!android) {
+    applyBridgeHttpUrl(
+      null,
+      platform === 'ios'
+        ? 'The local BRC-100 bridge is not available on iPhone yet'
+        : 'Native BRC-100 bridge requires the Android app',
+    )
     return
   }
 
@@ -318,9 +317,7 @@ export function installMobileBridge(): void {
     const httpUrl = await startNativeBrc100Bridge()
     applyBridgeHttpUrl(
       httpUrl,
-      platform === 'web'
-        ? 'Native BRC-100 bridge requires the Android app'
-        : 'Could not bind loopback :3321 (127.0.0.1 / ::1)',
+      'Could not bind loopback :3321 (127.0.0.1 / ::1)',
     )
     if (bridgeStatus.online) {
       console.info('[brc100] bridge online', bridgeStatus.httpUrl, '(also ::1 for localhost)')

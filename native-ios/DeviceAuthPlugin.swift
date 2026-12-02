@@ -18,7 +18,6 @@ public class DeviceAuthPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "enroll", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "unlock", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "bringToFront", returnType: CAPPluginReturnPromise),
     ]
 
     private static let service = "io.handcash.mobile.device-unlock"
@@ -130,11 +129,6 @@ public class DeviceAuthPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func clear(_ call: CAPPluginCall) {
         Self.deleteItem()
-        call.resolve()
-    }
-
-    /** iOS never lets an app raise itself; the notification path covers it. */
-    @objc func bringToFront(_ call: CAPPluginCall) {
         call.resolve()
     }
 

@@ -120,17 +120,38 @@ public class SaveImagePlugin: CAPPlugin, CAPBridgedPlugin {
             .trimmingCharacters(in: .whitespaces)
         if safeName.isEmpty { safeName = "handcash-image.png" }
 
+        let mime = (call.getString("mime") ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultExt: String
+        switch mime {
+        case "image/jpeg", "image/jpg": defaultExt = "jpg"
+        case "image/webp": defaultExt = "webp"
+        case "image/gif": defaultExt = "gif"
+        default: defaultExt = "png"
+        }
+        if !safeName.contains(".") {
+            safeName += "." + defaultExt
+        }
+
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 call.reject("Photos access was not allowed")
                 return
             }
+            var createdId: String?
             PHPhotoLibrary.shared().performChanges({
                 let options = PHAssetResourceCreationOptions()
                 options.originalFilename = safeName
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: bytes, options: options)
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .photo, data: bytes, options: options)
+                createdId = request.placeholderForCreatedAsset?.localIdentifier
             }, completionHandler: { saved, error in
-                if saved { call.resolve(["ok": true]) } else { call.reject(error?.localizedDescription ?? "gallery save failed") }
+                if saved {
+                    var res: [String: Any] = ["ok": true]
+                    if let id = createdId, !id.isEmpty { res["uri"] = id }
+                    call.resolve(res)
+                } else {
+                    call.reject(error?.localizedDescription ?? "gallery save failed")
+                }
             })
         }
     }

@@ -35,7 +35,7 @@
     "build": "node ../HANDCASH-DESKTOP/scripts/build-wallet-engine.mjs && npm run typecheck && vite build",
     "preview": "vite preview",
     "test": "node --test --experimental-strip-types src/*.test.ts",
-    "cap:sync": "npm run build && npx cap sync android",
+    "cap:sync": "npm run build && npx cap sync android && node scripts/patch-android.mjs",
     "apk": "bash scripts/build-apk.sh",
     "cap:sync:ios": "npm run build && npx cap sync ios && node scripts/patch-ios.mjs",
     "ios": "bash scripts/build-ios.sh",
