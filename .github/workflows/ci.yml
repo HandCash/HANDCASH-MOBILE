@@ -43,7 +43,7 @@ jobs:
 
       - name: Install Desktop deps
         working-directory: HANDCASH-DESKTOP
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Install Mobile deps
         working-directory: HANDCASH-MOBILE

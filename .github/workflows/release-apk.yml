@@ -137,7 +137,7 @@ jobs:
 
       - name: Install Desktop deps (UI-core tsc)
         working-directory: HANDCASH-DESKTOP
-        run: npm ci
+        run: npm ci --legacy-peer-deps
 
       - name: Run Mobile tests and typecheck
         working-directory: HANDCASH-MOBILE
