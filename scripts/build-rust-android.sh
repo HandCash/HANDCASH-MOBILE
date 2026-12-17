@@ -125,8 +125,11 @@ mkdir -p "$OUT_DIR"
 # Enforce 16 KB ELF segment alignment required by Android 15+ devices.
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 
-(cd "$NATIVE_DIR" && cargo ndk -p "$MIN_SDK" "${ABI_ARGS[@]}" -o "$OUT_DIR" build \
-  --manifest-path "$MANIFEST" \
+(cd "$NATIVE_DIR" && cargo ndk \
+  --platform "$MIN_SDK" \
+  "${ABI_ARGS[@]}" \
+  -o "$OUT_DIR" \
+  build \
   -p handcash-mobile-ffi \
   --profile mobile-release)
 

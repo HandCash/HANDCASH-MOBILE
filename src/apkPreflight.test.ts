@@ -44,6 +44,7 @@ test('build-rust-android.sh enforces NDK r27+, aarch64-linux-android, cargo-ndk,
   assert.ok(rustScript.includes('cargo-ndk'))
   assert.ok(rustScript.includes('ANDROID_NDK_HOME'))
   assert.ok(rustScript.includes('max-page-size=16384'))
+  assert.ok(rustScript.includes('--platform'))
   assert.ok(rustScript.includes('--profile mobile-release'))
   assert.ok(rustScript.includes('Expected non-empty $so_path'))
 })
