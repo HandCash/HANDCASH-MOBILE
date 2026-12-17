@@ -22,3 +22,19 @@ test('signed APKs retain their checksum and shared-core provenance without publi
   }
   assert.ok(artifactStep.includes('if-no-files-found: error'))
 })
+
+test('release APK workflow provisions Rust aarch64 target, cargo-ndk, and Android NDK before build-apk.sh', () => {
+  const rustIdx = workflow.indexOf('uses: dtolnay/rust-toolchain@stable')
+  const targetIdx = workflow.indexOf('targets: aarch64-linux-android')
+  const cargoNdkIdx = workflow.indexOf('cargo install cargo-ndk --locked')
+  const ndkIdx = workflow.indexOf('- name: Ensure Android NDK')
+  const buildIdx = workflow.indexOf('run: bash scripts/build-apk.sh')
+  assert.ok(rustIdx >= 0, 'release workflow must set up Rust toolchain')
+  assert.ok(targetIdx > rustIdx, 'Rust setup must include aarch64-linux-android target')
+  assert.ok(cargoNdkIdx > targetIdx, 'release workflow must install cargo-ndk')
+  assert.ok(ndkIdx > cargoNdkIdx, 'release workflow must ensure Android NDK')
+  assert.ok(buildIdx > ndkIdx, 'Rust/NDK provisioning must precede build-apk.sh')
+  assert.ok(workflow.includes('ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}'))
+  assert.ok(workflow.includes('HANDCASH_DESKTOP_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP'))
+  assert.ok(workflow.includes('HANDCASH_ANDROID_ABIS: arm64-v8a'))
+})

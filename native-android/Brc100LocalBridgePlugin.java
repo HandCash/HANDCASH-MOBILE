@@ -194,21 +194,21 @@ public class Brc100LocalBridgePlugin extends Plugin {
      * the frame origin the WebView reported for the message, never a value the
      * page supplied, so the core may honor grants bound to the in-app channel.
      */
-    void dispatchInApp(String method, String path, String body, String origin, Reply reply) {
+    int dispatchInApp(String method, String path, String body, String origin, Reply reply) {
         ScheduledExecutorService timers = deadlines;
         if (!running || timers == null) {
             reply.send(503, STOPPED_JSON);
-            return;
+            return -1;
         }
         String answer = nativeAnswer(method, path);
         if (answer != null) {
             reply.send(200, answer);
-            return;
+            return -1;
         }
         if (inAppPending.incrementAndGet() > MAX_IN_APP_PENDING) {
             inAppPending.decrementAndGet();
             reply.send(503, BUSY_JSON);
-            return;
+            return -1;
         }
         Reply counted = new Reply() {
             private final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
@@ -233,7 +233,7 @@ public class Brc100LocalBridgePlugin extends Plugin {
         } catch (RejectedExecutionException stopped) {
             pending.remove(requestId);
             counted.abandon();
-            return;
+            return -1;
         }
         JSObject headers = new JSObject();
         headers.put("origin", origin);
@@ -246,6 +246,29 @@ public class Brc100LocalBridgePlugin extends Plugin {
         event.put("channel", "in-app");
         event.put("receivedAtMs", System.currentTimeMillis());
         notifyListeners("brc100Request", event);
+        return requestId;
+    }
+
+    /** Cancel a pending in-app request (AbortSignal or tab close) so waiting prompts dismiss. */
+    void cancelInApp(int requestId, String reason) {
+        Pending waiting = pending.remove(requestId);
+        if (waiting == null) return;
+        if (waiting.deadline != null) waiting.deadline.cancel(false);
+        ExecutorService pool = responsePool;
+        try {
+            if (pool == null) throw new RejectedExecutionException("bridge stopped");
+            pool.execute(waiting.reply::abandon);
+        } catch (RejectedExecutionException stopped) {
+            waiting.reply.abandon();
+        }
+        notifyCancelled(requestId, reason);
+    }
+
+    private void notifyCancelled(int requestId, String reason) {
+        JSObject event = new JSObject();
+        event.put("requestId", requestId);
+        event.put("reason", reason);
+        notifyListeners("brc100RequestCancelled", event);
     }
 
     /** Discovery answered natively so it never waits on the WebView JS thread. */
@@ -290,9 +313,12 @@ public class Brc100LocalBridgePlugin extends Plugin {
         if (responsePool != null) { responsePool.shutdownNow(); responsePool = null; }
         promptRequestId = null;
         unboundPromptOpen = false;
-        for (Pending p : pending.values()) {
+        for (Map.Entry<Integer, Pending> entry : new ArrayList<>(pending.entrySet())) {
+            Pending p = pending.remove(entry.getKey());
+            if (p == null) continue;
             if (p.deadline != null) p.deadline.cancel(false);
             p.reply.abandon();
+            notifyCancelled(entry.getKey(), "WALLET_BRIDGE_STOPPED");
         }
         pending.clear();
         for (Socket socket : clients) close(socket);
@@ -345,11 +371,24 @@ public class Brc100LocalBridgePlugin extends Plugin {
                 return;
             }
 
-            int requestId = requestIds.getAndIncrement();
-            pending.put(requestId, new Pending(new SocketReply(socket, httpVersion)));
+            ScheduledExecutorService timers = deadlines;
+            if (!running || timers == null) {
+                writeResponse(socket, httpVersion, 503, STOPPED_JSON);
+                close(socket);
+                return;
+            }
 
-            Pending waiting = pending.get(requestId);
-            waiting.deadline = deadlines.schedule(() -> expire(requestId), REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            int requestId = requestIds.getAndIncrement();
+            Pending waiting = new Pending(new SocketReply(socket, httpVersion));
+            pending.put(requestId, waiting);
+            try {
+                waiting.deadline = timers.schedule(() -> expire(requestId), REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException stopped) {
+                pending.remove(requestId, waiting);
+                writeResponse(socket, httpVersion, 503, STOPPED_JSON);
+                close(socket);
+                return;
+            }
 
             JSObject headersJson = new JSObject();
             for (Map.Entry<String, String> e : headers.entrySet()) {
@@ -392,6 +431,7 @@ public class Brc100LocalBridgePlugin extends Plugin {
             return;
         }
         if (!pending.remove(id, waiting)) return;
+        notifyCancelled(id, "WALLET_BRIDGE_TIMEOUT");
         ExecutorService pool = responsePool;
         try {
             if (pool == null) throw new RejectedExecutionException("bridge stopped");
@@ -402,12 +442,22 @@ public class Brc100LocalBridgePlugin extends Plugin {
     private void writeResponse(Socket socket, String httpVersion, int status, String body)
             throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        String reason =
-                status == 204
-                        ? "No Content"
-                        : status == 200
-                                ? "OK"
-                                : status == 503 ? "Service Unavailable" : "Error";
+        String reason;
+        switch (status) {
+            case 200: reason = "OK"; break;
+            case 204: reason = "No Content"; break;
+            case 400: reason = "Bad Request"; break;
+            case 401: reason = "Unauthorized"; break;
+            case 403: reason = "Forbidden"; break;
+            case 404: reason = "Not Found"; break;
+            case 409: reason = "Conflict"; break;
+            case 413: reason = "Payload Too Large"; break;
+            case 431: reason = "Request Header Fields Too Large"; break;
+            case 500: reason = "Internal Server Error"; break;
+            case 503: reason = "Service Unavailable"; break;
+            case 504: reason = "Gateway Timeout"; break;
+            default: reason = "Error"; break;
+        }
         StringBuilder sb = new StringBuilder();
         sb.append(httpVersion).append(' ').append(status).append(' ').append(reason).append("\r\n");
         // Match Desktop electron/httpServer.ts CORS (SDK sends Accept + Content-Type).

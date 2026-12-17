@@ -12,6 +12,11 @@ type NativeRequest = {
   channel?: string
 }
 
+type NativeRequestCancelled = {
+  requestId: number
+  reason: string
+}
+
 type Brc100LocalBridgePlugin = {
   start(): Promise<{ httpUrl: string; alreadyRunning?: boolean }>
   stop(): Promise<void>
@@ -20,6 +25,10 @@ type Brc100LocalBridgePlugin = {
   addListener(
     eventName: 'brc100Request',
     listenerFunc: (event: NativeRequest) => void,
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'brc100RequestCancelled',
+    listenerFunc: (event: NativeRequestCancelled) => void,
   ): Promise<PluginListenerHandle>
 }
 
@@ -49,6 +58,24 @@ export function onNativeBrc100Request(
   let handle: PluginListenerHandle | undefined
   let cancelled = false
   void Native.addListener('brc100Request', handler).then((h) => {
+    if (cancelled) {
+      void h.remove()
+      return
+    }
+    handle = h
+  })
+  return () => {
+    cancelled = true
+    void handle?.remove()
+  }
+}
+
+export function onNativeBrc100RequestCancelled(
+  handler: (event: NativeRequestCancelled) => void,
+): () => void {
+  let handle: PluginListenerHandle | undefined
+  let cancelled = false
+  void Native.addListener('brc100RequestCancelled', handler).then((h) => {
     if (cancelled) {
       void h.remove()
       return

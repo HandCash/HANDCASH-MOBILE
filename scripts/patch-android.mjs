@@ -175,6 +175,17 @@ export function patchGradle(src, version, versionCode) {
     )
   }
 
+  if (!g.includes('buildConfig true')) {
+    g = g.replace(
+      /android \{\n/,
+      `android {
+    buildFeatures {
+        buildConfig true
+    }
+`,
+    )
+  }
+
   // Release signing from private CI/local env. Lab keystore is debug-only and
   // must never be committed (public repo) — CI restores it from a secret.
   if (!g.includes('handcashRelease')) {

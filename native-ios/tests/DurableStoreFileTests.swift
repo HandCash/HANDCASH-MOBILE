@@ -25,6 +25,14 @@ let vaultA2 = #"{"identityKey":"02aa","v":2}"#
 let vaultB = #"{"identityKey":"03bb","v":1}"#
 check(store.set("handcash.brc100.vault.v1", vaultA, allowVaultIdentityReplace: false), "first vault write")
 check(FileManager.default.fileExists(atPath: dir.appendingPathComponent("handcash.brc100.vault.v1").path), "vault committed to disk synchronously")
+for migrationKey in [
+    "handcash.import.sources.v1:wallet:main:0:02aa",
+    "handcash.import-checkpoint.v1:wallet:main:0:02aa",
+    "handcash.cloud.migrationIntent.v1",
+] {
+    check(store.set(migrationKey, "committed", allowVaultIdentityReplace: false), "set \(migrationKey)")
+    check(FileManager.default.fileExists(atPath: dir.appendingPathComponent(DurableStore.encode(migrationKey)).path), "\(migrationKey) committed synchronously")
+}
 check(store.set("handcash.brc100.vault.v1", vaultA2, allowVaultIdentityReplace: false), "same identity may update")
 check(!store.set("handcash.brc100.vault.v1", vaultB, allowVaultIdentityReplace: false), "other identity refused")
 check(store.get("handcash.brc100.vault.v1") == vaultA2, "refused write left vault intact")

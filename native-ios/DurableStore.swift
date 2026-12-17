@@ -30,7 +30,8 @@ final class DurableStore {
         pattern: "^(?:handcash\\.brc100\\.vault|handcash\\.wallet\\.(?:signedChequeArchive|pendingMinerOutbox|utxoLocks)"
             + "|handcash\\.brc29\\.pendingOutbox|handcash\\.item\\.pendingOutbox|handcash\\.brc100\\.deviceDek"
             + "|handcash\\.createdBeef|handcash\\.autoPayReservations|handcash\\.toolboxDatabasePointer"
-            + "|handcash\\.publicIdentities|handcash\\.issuerIdentities|handcash\\.custodyJournal)"
+            + "|handcash\\.publicIdentities|handcash\\.issuerIdentities|handcash\\.custodyJournal"
+            + "|handcash\\.import\\.sources|handcash\\.import-checkpoint|handcash\\.cloud\\.migrationIntent)"
     )
 
     private let dir: URL

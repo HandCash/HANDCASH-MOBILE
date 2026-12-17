@@ -6,6 +6,7 @@ import {
 } from '@capawesome-team/capacitor-android-foreground-service'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { appendAppLog } from '@handcash/wallet-ui/wallet/appLog'
+import { notifyRustLifecycle } from './rustEngineNative'
 import { appDisplayName } from '@handcash/wallet-ui/wallet/appIdentity'
 import { logBackgroundHealth, requestBackgroundExemptionOnce } from './backgroundHealthNative'
 import { nativeBringToFront } from './deviceAuthNative'
@@ -367,9 +368,13 @@ export function installBackgroundRuntime(): void {
   void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
     appActive = isActive
     notifyScreenWatchers()
+    void notifyRustLifecycle(isActive ? 'resume' : 'pause')
     if (isActive) {
       document.dispatchEvent(new Event('handcash:app-active'))
     }
+  })
+  window.addEventListener('online', () => {
+    void notifyRustLifecycle('online')
   })
   document.addEventListener('visibilitychange', notifyScreenWatchers)
 

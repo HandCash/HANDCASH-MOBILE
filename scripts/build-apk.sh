@@ -37,7 +37,11 @@ case "$os" in
   ;;
   Linux)
     sdk_zip="commandlinetools-linux-11076708_latest.zip"
-    jdk_arch="x64"
+    if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
+      jdk_arch="aarch64"
+    else
+      jdk_arch="x64"
+    fi
     adoptium_os="linux"
   ;;
   *)
@@ -82,10 +86,59 @@ if [[ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]]; then
   mv /tmp/android-cmdline-tools/cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
 fi
 
+HANDCASH_ANDROID_ABIS="${HANDCASH_ANDROID_ABIS:-arm64-v8a}"
+HANDCASH_ANDROID_NDK_VERSION="${HANDCASH_ANDROID_NDK_VERSION:-27.2.12479018}"
+export HANDCASH_ANDROID_ABIS HANDCASH_ANDROID_NDK_VERSION
+
+ndkMajor() {
+  awk -F= '/^Pkg\.Revision/{gsub(/ /,"",$2); split($2,a,"."); print a[1]}' "$1/source.properties" 2>/dev/null || echo 0
+}
+
+SDK_PACKAGES=("platform-tools" "platforms;android-35" "build-tools;35.0.0")
+if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" ]]; then
+  if [[ -d "$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION/toolchains/llvm/prebuilt" ]]; then
+    export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION"
+  elif [[ -n "${ANDROID_NDK_LATEST_HOME:-}" && -d "${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt" ]] && (( $(ndkMajor "$ANDROID_NDK_LATEST_HOME") >= 27 )); then
+    export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+  elif [[ "$os" != "Linux" || ("$arch" != "aarch64" && "$arch" != "arm64") ]]; then
+    SDK_PACKAGES+=("ndk;${HANDCASH_ANDROID_NDK_VERSION}")
+  fi
+fi
+
 # Licence answers come from process substitution: under pipefail, `yes |`
 # fails the build with SIGPIPE whenever sdkmanager exits without reading.
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
-  "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/tmp/sdkmanager.log < <(yes)
+  "${SDK_PACKAGES[@]}" >/tmp/sdkmanager.log < <(yes)
+
+if [[ -z "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION/toolchains/llvm/prebuilt" ]]; then
+  export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION"
+fi
+
+# Google's Linux SDK build-tools and AGP's Maven aapt2 are x86_64-only.
+# On Linux aarch64/arm64, overlay native static aarch64 SDK tools (aapt2, zipalign, adb, ...)
+# and pass -Pandroid.aapt2FromMavenOverride to Gradle.
+GRADLE_ARGS=()
+if [[ "$os" == "Linux" && ("$arch" == "aarch64" || "$arch" == "arm64") ]]; then
+  if ! "$ANDROID_HOME/build-tools/35.0.0/aapt2" version >/dev/null 2>&1 || ! "$ANDROID_HOME/platform-tools/adb" --version >/dev/null 2>&1; then
+    AARCH64_TOOLS_URL="${ANDROID_AARCH64_SDK_TOOLS_URL:-https://github.com/lzhiyong/android-sdk-tools/releases/download/37.0.0/android-sdk-tools-static-aarch64.zip}"
+    AARCH64_TOOLS_ZIP="/tmp/android-sdk-tools-static-aarch64.zip"
+    echo "Installing native Linux aarch64 Android SDK tools (aapt2, zipalign, adb)…"
+    if ! unzip -tq "$AARCH64_TOOLS_ZIP" >/dev/null 2>&1; then
+      curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$AARCH64_TOOLS_URL" -o "${AARCH64_TOOLS_ZIP}.part"
+      mv -f "${AARCH64_TOOLS_ZIP}.part" "$AARCH64_TOOLS_ZIP"
+    fi
+    rm -rf /tmp/android-sdk-tools-static-aarch64
+    unzip -q "$AARCH64_TOOLS_ZIP" -d /tmp/android-sdk-tools-static-aarch64
+    chmod +x /tmp/android-sdk-tools-static-aarch64/build-tools/* /tmp/android-sdk-tools-static-aarch64/platform-tools/*
+    cp -f /tmp/android-sdk-tools-static-aarch64/build-tools/* "$ANDROID_HOME/build-tools/35.0.0/"
+    cp -f /tmp/android-sdk-tools-static-aarch64/platform-tools/* "$ANDROID_HOME/platform-tools/"
+    rm -rf /tmp/android-sdk-tools-static-aarch64
+  fi
+  AAPT2_OVERRIDE="${ANDROID_AAPT2_OVERRIDE:-$ANDROID_HOME/build-tools/35.0.0/aapt2}"
+  "$AAPT2_OVERRIDE" version >/dev/null
+  echo "Using Linux aarch64 aapt2 override: $AAPT2_OVERRIDE"
+  GRADLE_ARGS+=("-Pandroid.aapt2FromMavenOverride=$AAPT2_OVERRIDE")
+fi
 
 npm ci
 
@@ -97,12 +150,17 @@ node node_modules/@capacitor/cli/bin/capacitor sync android
 
 node "$ROOT/scripts/patch-android.mjs"
 
+# Build headless Rust handcash-mobile-ffi (`libhandcash_mobile.so`) into
+# android/app/src/main/jniLibs so APKs bundle the Rust SQLite engine instead
+# of silently falling back to the TypeScript IndexedDB engine.
+bash "$ROOT/scripts/build-rust-android.sh"
+
 (
   cd android
   if [[ "${HANDCASH_BUILD_TYPE:-release}" == "debug" ]]; then
-    ./gradlew assembleDebug
+    ./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} assembleDebug
   else
-    ./gradlew assembleRelease
+    ./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} assembleRelease
   fi
 )
 
@@ -176,6 +234,16 @@ else
     "$NEXT_KS" "$NEXT_ALIAS" HANDCASH_ANDROID_NEXT_STORE_PASSWORD \
     "$expected" "$NEXT_SHA"
 fi
+apk_entries="$("$JAVA_HOME/bin/jar" tf "$APK")"
+for abi in $HANDCASH_ANDROID_ABIS; do
+  expected_so="lib/${abi}/libhandcash_mobile.so"
+  if ! grep -qx "$expected_so" <<< "$apk_entries"; then
+    echo "ERROR: Built APK $APK is missing ${expected_so} — refusing silent TypeScript-engine fallback" >&2
+    exit 1
+  fi
+done
+echo "Verified Rust native library bundled in APK: ${HANDCASH_ANDROID_ABIS}"
+
 mkdir -p "$ROOT/artifacts"
 OUT="$ROOT/artifacts/handcash-mobile-${MOBILE_VERSION}.apk"
 cp "$APK" "$OUT"

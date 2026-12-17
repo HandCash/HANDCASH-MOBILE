@@ -28,21 +28,38 @@ export const APP_BROWSER_BRIDGE_SHIM = String.raw`(function () {
     waiting.delete(reply.id)
     settle(reply)
   })
+  function abortError(signal) {
+    if (signal && signal.reason !== undefined) return signal.reason
+    if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError')
+    var err = new Error('The operation was aborted.')
+    err.name = 'AbortError'
+    return err
+  }
   var pageFetch = window.fetch.bind(window)
   window.fetch = function (input, init) {
     var request = typeof Request === 'function' && input instanceof Request ? input : null
     var url = request ? request.url : String(input && input.href !== undefined ? input.href : input)
     var match = bridgeUrl.exec(url)
     if (!match) return pageFetch(input, init)
+    var signal = (init && init.signal) || (request && request.signal) || null
+    if (signal && signal.aborted) return Promise.reject(abortError(signal))
     var method = String((init && init.method) || (request && request.method) || 'GET').toUpperCase()
     var body = init && init.body !== undefined ? Promise.resolve(init.body)
       : request && method !== 'GET' && method !== 'HEAD' ? request.clone().text()
       : Promise.resolve(null)
     return body.then(function (text) {
+      if (signal && signal.aborted) return Promise.reject(abortError(signal))
       if (text != null && typeof text !== 'string') return pageFetch(input, init)
       return new Promise(function (resolve, reject) {
         var id = next++
+        var onAbort = null
+        var cleanup = function () {
+          if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', onAbort)
+          }
+        }
         waiting.set(id, function (reply) {
+          cleanup()
           var status = Number(reply.status)
           if (!(status >= 200 && status <= 599)) {
             reject(new TypeError('HandCash bridge unavailable'))
@@ -54,6 +71,14 @@ export const APP_BROWSER_BRIDGE_SHIM = String.raw`(function () {
             headers: { 'Content-Type': 'application/json; charset=utf-8' }
           }))
         })
+        if (signal && typeof signal.addEventListener === 'function') {
+          onAbort = function () {
+            if (!waiting.delete(id)) return
+            try { channel.postMessage(JSON.stringify({ id: id, cancel: true })) } catch (e) {}
+            reject(abortError(signal))
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
         channel.postMessage(JSON.stringify({ id: id, method: method, path: match[1], body: text || '' }))
       })
     })

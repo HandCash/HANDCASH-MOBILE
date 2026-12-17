@@ -91,3 +91,58 @@ test('installs once and only where the channel exists', () => {
   new Function('window', APP_BROWSER_BRIDGE_SHIM)(bare)
   assert.equal(bare.fetch, original)
 })
+
+test('pre-aborted AbortSignal rejects immediately without posting to the bridge channel', async () => {
+  const t = tab()
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    t.fetch('http://127.0.0.1:3321/completeHandCashImport', {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  )
+  assert.equal(t.posted.length, 0)
+})
+
+test('aborting an in-flight bridge fetch rejects with AbortError, posts cancel, and ignores late replies', async () => {
+  const t = tab()
+  const controller = new AbortController()
+  const pending = t.fetch('http://127.0.0.1:3321/completeHandCashImport', {
+    method: 'POST',
+    body: '{"id":"req-1"}',
+    signal: controller.signal,
+  })
+  await t.flush()
+  assert.deepEqual(t.posted, [
+    { id: 1, method: 'POST', path: '/completeHandCashImport', body: '{"id":"req-1"}' },
+  ])
+  controller.abort()
+  await assert.rejects(
+    pending,
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  )
+  assert.deepEqual(t.posted[1], { id: 1, cancel: true })
+  // A late reply arriving after abort must not throw or settle anything.
+  t.reply(1, 200, '{"saved":true}')
+})
+
+test('aborting a Request carrying an AbortSignal also cancels over the channel', async () => {
+  const t = tab()
+  const controller = new AbortController()
+  const req = new Request('http://127.0.0.1:3321/beginHandCashImport', {
+    method: 'POST',
+    body: '{}',
+    signal: controller.signal,
+  })
+  const pending = t.fetch(req)
+  await t.flush()
+  controller.abort()
+  await assert.rejects(
+    pending,
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  )
+  assert.deepEqual(t.posted[1], { id: 1, cancel: true })
+})

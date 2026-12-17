@@ -62,6 +62,59 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Rust (Android aarch64 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo registry and Rust Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            HANDCASH-DESKTOP/native-desktop/target
+          key: rust-android-${{ runner.os }}-${{ hashFiles('HANDCASH-DESKTOP/native-desktop/Cargo.lock') }}
+          restore-keys: |
+            rust-android-${{ runner.os }}-
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo ndk --version
+
+      - name: Ensure Android NDK
+        env:
+          HANDCASH_ANDROID_NDK_VERSION: '27.2.12479018'
+        run: |
+          ndk_major() {
+            awk -F= '/^Pkg\.Revision/{gsub(/ /,"",$2); split($2,a,"."); print a[1]}' "$1/source.properties" 2>/dev/null || echo 0
+          }
+          NDK_DIR="${ANDROID_NDK_HOME:-}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR/toolchains/llvm/prebuilt" ] || [ "$(ndk_major "$NDK_DIR")" -lt 27 ]; then
+            if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION/toolchains/llvm/prebuilt" ]; then
+              NDK_DIR="$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION"
+            elif [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt" ] && [ "$(ndk_major "$ANDROID_NDK_LATEST_HOME")" -ge 27 ]; then
+              NDK_DIR="$ANDROID_NDK_LATEST_HOME"
+            elif [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+                "ndk;${HANDCASH_ANDROID_NDK_VERSION}" < <(yes)
+              NDK_DIR="$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION"
+            else
+              NDK_DIR=""
+            fi
+          fi
+          if [ -n "$NDK_DIR" ] && [ -d "$NDK_DIR/toolchains/llvm/prebuilt" ]; then
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+            echo "Using Android NDK: ${NDK_DIR}"
+          else
+            echo "Android NDK not preinstalled; scripts/build-apk.sh will provision ndk;${HANDCASH_ANDROID_NDK_VERSION}"
+          fi
+
       # Android SDK comes from scripts/build-apk.sh (portable cmdline-tools).
       # Do not use android-actions/setup-android — it still asks for obsolete `tools`.
 
@@ -86,9 +139,9 @@ jobs:
         working-directory: HANDCASH-DESKTOP
         run: npm ci
 
-      - name: Run Mobile tests
+      - name: Run Mobile tests and typecheck
         working-directory: HANDCASH-MOBILE
-        run: npm ci && npm test
+        run: npm ci && npm test && npm run typecheck
 
       - name: Restore production signing keys
         env:
@@ -126,6 +179,11 @@ jobs:
           HANDCASH_ANDROID_NEXT_CERT_SHA256: ${{ secrets.HANDCASH_ANDROID_NEXT_CERT_SHA256 }}
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+          HANDCASH_DESKTOP_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP
+          HANDCASH_ANDROID_ABIS: arm64-v8a
+          HANDCASH_ANDROID_NDK_VERSION: '27.2.12479018'
+          CARGO_TARGET_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP/native-desktop/target
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/build-apk.sh
 

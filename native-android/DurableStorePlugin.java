@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -48,11 +49,30 @@ import java.util.regex.Pattern;
 public class DurableStorePlugin extends Plugin {
     private static final String TAG = "DurableStore";
     static final String JS_NAME = "HandcashDurableStore";
+    private Store store;
 
     @Override
     public void load() {
-        Store store = new Store(new File(getContext().getFilesDir(), "durable"));
+        store = new Store(new File(getContext().getFilesDir(), "durable"));
         getBridge().getWebView().addJavascriptInterface(new JsInterface(store), JS_NAME);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        if (store != null) store.drain();
+        super.handleOnPause();
+    }
+
+    @Override
+    protected void handleOnStop() {
+        if (store != null) store.drain();
+        super.handleOnStop();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (store != null) store.shutdown();
+        super.handleOnDestroy();
     }
 
     /** What the page sees. Thin on purpose: every rule lives in {@link Store}. */
@@ -103,7 +123,8 @@ public class DurableStorePlugin extends Plugin {
             "^(?:handcash\\.brc100\\.vault|handcash\\.wallet\\.(?:signedChequeArchive|pendingMinerOutbox|utxoLocks)"
                 + "|handcash\\.brc29\\.pendingOutbox|handcash\\.item\\.pendingOutbox|handcash\\.brc100\\.deviceDek"
                 + "|handcash\\.createdBeef|handcash\\.autoPayReservations|handcash\\.toolboxDatabasePointer"
-                + "|handcash\\.publicIdentities|handcash\\.issuerIdentities|handcash\\.custodyJournal)");
+                + "|handcash\\.publicIdentities|handcash\\.issuerIdentities|handcash\\.custodyJournal"
+                + "|handcash\\.import\\.sources|handcash\\.import-checkpoint|handcash\\.cloud\\.migrationIntent)");
         /** Identity sentinel for a key known to be absent. */
         private static final String ABSENT = new String("");
 
@@ -177,8 +198,23 @@ public class DurableStorePlugin extends Plugin {
             return sorted;
         }
 
+        /** Land every coalesced write before Android backgrounds or stops the process. */
+        void drain() {
+            if (writer.isShutdown()) return;
+            try {
+                writer.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                Log.w(TAG, "drain interrupted or timed out", e);
+            }
+        }
+
+        void shutdown() {
+            drain();
+            writer.shutdown();
+        }
+
         private boolean put(String key, String value) {
-            if (COMMITTED.matcher(key).find()) {
+            if (COMMITTED.matcher(key).find() || writer.isShutdown()) {
                 synchronized (diskLock) {
                     pending.remove(key);
                     if (!writeFile(key, value)) return false;

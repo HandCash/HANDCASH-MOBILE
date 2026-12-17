@@ -19,6 +19,7 @@ class HandCashBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(Brc39ArchivePlugin())
         bridge?.registerPluginInstance(CrashReportPlugin())
         bridge?.registerPluginInstance(DeviceAuthPlugin())
+        bridge?.registerPluginInstance(HandCashRustPlugin())
         bridge?.registerPluginInstance(SaveImagePlugin())
         bridge?.registerPluginInstance(ShareTextPlugin())
         bridge?.registerPluginInstance(SystemBrowserPlugin())

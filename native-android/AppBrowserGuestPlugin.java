@@ -46,6 +46,8 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Guests for the wallet's browser panel: the Android stand-in for the Electron
@@ -99,6 +101,7 @@ public class AppBrowserGuestPlugin extends Plugin {
     private static final class Guest {
         final String id;
         final WebView view;
+        final Map<Long, Integer> inflightBridgeIds = new ConcurrentHashMap<>();
         boolean wantsVisible = false;
         volatile boolean disposed = false;
 
@@ -463,21 +466,34 @@ public class AppBrowserGuestPlugin extends Plugin {
         String data = message.getData();
         if (data == null || data.length() > BoundedHttpRequest.MAX_BODY + 4096) return;
         final long id;
+        final boolean cancel;
         final String method;
         final String path;
         final String body;
         try {
             JSONObject request = new JSONObject(data);
             id = request.getLong("id");
+            cancel = request.optBoolean("cancel", false);
             method = request.optString("method", "POST").toUpperCase(Locale.ROOT);
             path = request.optString("path", "");
             body = request.optString("body", "");
         } catch (JSONException e) {
             return;
         }
+        if (cancel) {
+            Integer bridgeRequestId = guest.inflightBridgeIds.remove(id);
+            Brc100LocalBridgePlugin bridge = brc100Bridge();
+            if (bridgeRequestId != null && bridge != null) {
+                bridge.cancelInApp(bridgeRequestId, "CLIENT_ABORTED");
+            }
+            return;
+        }
+        final AtomicBoolean settled = new AtomicBoolean();
         Brc100LocalBridgePlugin.Reply reply = new Brc100LocalBridgePlugin.Reply() {
             @Override
             public void send(int status, String responseBody) {
+                settled.set(true);
+                guest.inflightBridgeIds.remove(id);
                 String json;
                 try {
                     json = new JSONObject().put("id", id).put("status", status).put("body", responseBody).toString();
@@ -508,7 +524,15 @@ public class AppBrowserGuestPlugin extends Plugin {
             reply.abandon();
             return;
         }
-        bridge.dispatchInApp(method, path, body, sourceOrigin.toString(), reply);
+        int bridgeRequestId = bridge.dispatchInApp(method, path, body, sourceOrigin.toString(), reply);
+        if (bridgeRequestId >= 0 && !settled.get()) {
+            guest.inflightBridgeIds.put(id, bridgeRequestId);
+            if (settled.get()) {
+                guest.inflightBridgeIds.remove(id, bridgeRequestId);
+            } else if (guest.disposed && guest.inflightBridgeIds.remove(id, bridgeRequestId)) {
+                bridge.cancelInApp(bridgeRequestId, "GUEST_CLOSED");
+            }
+        }
     }
 
     private Brc100LocalBridgePlugin brc100Bridge() {
@@ -542,6 +566,13 @@ public class AppBrowserGuestPlugin extends Plugin {
 
     private void dispose(Guest guest) {
         guest.disposed = true;
+        Brc100LocalBridgePlugin bridge = brc100Bridge();
+        for (Long pageId : new ArrayList<>(guest.inflightBridgeIds.keySet())) {
+            Integer bridgeRequestId = guest.inflightBridgeIds.remove(pageId);
+            if (bridgeRequestId != null && bridge != null) {
+                bridge.cancelInApp(bridgeRequestId, "GUEST_CLOSED");
+            }
+        }
         WebView view = guest.view;
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
         view.stopLoading();

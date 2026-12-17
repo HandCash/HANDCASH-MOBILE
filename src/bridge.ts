@@ -8,6 +8,7 @@ import { nativeArchiveBrc39 } from './brc39ArchiveNative'
 import {
   noteNativeBrc100PromptOpen,
   onNativeBrc100Request,
+  onNativeBrc100RequestCancelled,
   respondNativeBrc100,
   startNativeBrc100Bridge,
   stopNativeBrc100Bridge,
@@ -43,6 +44,8 @@ import {
   nativeDurableStore,
   type OriginMove,
 } from './durableStoreNative'
+import { createImportFocusCoordinator } from './migrationFocus'
+import { attachRustMobileRuntimeIfAvailable } from './rustEngineNative'
 
 type BridgeStatus = {
   online: boolean
@@ -66,6 +69,11 @@ type HttpResponseEvent = {
   body: string
 }
 
+type HttpRequestCancelledEvent = {
+  request_id: number
+  reason: string
+}
+
 const VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
 
 let bridgeStatus: BridgeStatus = {
@@ -77,6 +85,8 @@ let bridgeStatus: BridgeStatus = {
 
 const bridgeListeners = new Set<(status: BridgeStatus) => void>()
 const httpListeners = new Set<(event: HttpRequestEvent) => void>()
+const httpCancelledListeners = new Set<(event: HttpRequestCancelledEvent) => void>()
+const importFocus = createImportFocusCoordinator(() => nativeReleasePromptFocus())
 
 function emitBridge() {
   for (const l of bridgeListeners) l(bridgeStatus)
@@ -164,6 +174,7 @@ export function installMobileBridge(): void {
     ...(android
       ? {
           restartBridge: async () => {
+            importFocus.reset()
             await stopNativeBrc100Bridge()
             const httpUrl = await startNativeBrc100Bridge()
             return applyBridgeHttpUrl(httpUrl, 'Could not start local BRC-100 bridge')
@@ -174,7 +185,14 @@ export function installMobileBridge(): void {
               httpListeners.delete(handler)
             }
           },
+          onHttpRequestCancelled: (handler: (event: HttpRequestCancelledEvent) => void) => {
+            httpCancelledListeners.add(handler)
+            return () => {
+              httpCancelledListeners.delete(handler)
+            }
+          },
           respondHttp: (response: HttpResponseEvent) => {
+            void importFocus.noteResponse(response.request_id, response.status)
             void respondNativeBrc100({
               requestId: response.request_id,
               status: response.status,
@@ -186,10 +204,11 @@ export function installMobileBridge(): void {
             noteAppBrowserPromptOpen(open)
           },
           focusWindow: async () => {
+            importFocus.noteFocusWindow()
             await nativeBringToFront()
           },
           releasePromptFocus: async () => {
-            if (await nativeReleasePromptFocus()) console.info('[prompt] returned to the app that asked')
+            if (await importFocus.requestReleasePromptFocus()) console.info('[prompt] returned to the app that asked')
           },
           // The core's browser panel draws app tabs through a native WebView laid
           // over it, as Desktop does with `<webview>`. `openExternal` is Chrome.
@@ -272,6 +291,8 @@ export function installMobileBridge(): void {
     configurable: true,
   })
 
+  void attachRustMobileRuntimeIfAvailable(handcash as Record<string, unknown>)
+
   installAppLogCapture()
   if (!durable) {
     console.warn('[durable] native file store missing — wallet state stays in WebView storage (≈5MB)')
@@ -302,6 +323,7 @@ export function installMobileBridge(): void {
       const ms = Date.now() - native.receivedAtMs
       if (ms >= 250) console.info(`[spend] bridge_deliver done ${ms}ms`)
     }
+    importFocus.noteRequest(native.requestId, native.method, native.path)
     const event: HttpRequestEvent = {
       method: native.method,
       path: native.path,
@@ -311,6 +333,15 @@ export function installMobileBridge(): void {
       ...(native.channel === 'in-app' ? { channel: 'in-app' as const } : {}),
     }
     for (const l of httpListeners) l(event)
+  })
+
+  onNativeBrc100RequestCancelled((native) => {
+    void importFocus.noteCancelled(native.requestId)
+    const event: HttpRequestCancelledEvent = {
+      request_id: native.requestId,
+      reason: native.reason || 'cancelled',
+    }
+    for (const l of httpCancelledListeners) l(event)
   })
 
   void (async () => {

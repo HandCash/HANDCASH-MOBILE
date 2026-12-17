@@ -151,3 +151,25 @@ test('an empty write deletes and the vault flag reaches the store', () => {
   assert.deepEqual(calls, ['set handcash.brc100.vault.v1 true', 'remove handcash.messages.v1'])
   assert.equal(bridge.storageGetSync('missing'), null)
 })
+
+test('migration sources, sweep checkpoints, and migration intent survive origin move and recovery', () => {
+  const suffix = ':wallet:main:0:02aa'
+  const sourcesKey = `handcash.import.sources.v1${suffix}`
+  const checkpointKey = `handcash.import-checkpoint.v1${suffix}`
+  const intentKey = 'handcash.cloud.migrationIntent.v1'
+  const { store, held: native } = memoryNative({
+    [sourcesKey]: '{"v":1,"iv":"aa","ct":"file-copy"}',
+    [checkpointKey]: '{"cursor":12}',
+  })
+  const { origin } = memoryOrigin({
+    [intentKey]: 'pending',
+  })
+
+  const result = moveOriginStorageIntoNative(store, origin)
+  assert.equal(result.moved, 1)
+  assert.equal(result.droppedQueues, 0)
+  assert.equal(native.get(intentKey), 'pending')
+  assert.equal(native.get(sourcesKey), '{"v":1,"iv":"aa","ct":"file-copy"}')
+  assert.equal(native.get(checkpointKey), '{"cursor":12}')
+  assert.ok(native.has(ORIGIN_RECOVERED_KEY))
+})
