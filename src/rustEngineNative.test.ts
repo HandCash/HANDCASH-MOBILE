@@ -75,6 +75,21 @@ function makeFakePlugin(opts?: { available?: boolean }) {
           }),
         }
       }
+      if (method === 'engine.status') {
+        return { envelope: JSON.stringify({ ok: true, result: { ready: true } }) }
+      }
+      if (method === 'engine.lock') {
+        return { envelope: JSON.stringify({ ok: true, result: { ok: true } }) }
+      }
+      if (method === 'engine.syncHeaders') {
+        return { envelope: JSON.stringify({ ok: true, result: { tipHeight: 900001 } }) }
+      }
+      if (method === 'engine.runBrc150Pass') {
+        return { envelope: JSON.stringify({ ok: true, result: { proven: 3 } }) }
+      }
+      if (method === 'durable.vaultOpenError') {
+        return { envelope: JSON.stringify({ ok: true, result: 'keyring locked' }) }
+      }
       if (method === 'engine.failTest') {
         return {
           envelope: JSON.stringify({ ok: false, error: 'stale generation' }),
@@ -140,6 +155,12 @@ test('dispatches toolboxDb.call and engine methods with binary base64 round-trip
   })
   assert.equal(verified.valid, true)
   assert.equal(fake.calls.at(-1)?.params.beefBase64, btoa(String.fromCharCode(1, 2, 3, 4)))
+
+  assert.deepEqual(await bridge.engine.status(), { ready: true })
+  assert.equal(await bridge.engine.lock(), true)
+  assert.deepEqual(await bridge.engine.syncHeaders('acct-1', 3), { tipHeight: 900001 })
+  assert.deepEqual(await bridge.engine.runBrc150Pass('acct-1', 3, 5), { provenCount: 3 })
+  assert.equal(await bridge.vaultOpenError(), 'keyring locked')
 })
 
 test('delivers coalesced rustEvent enginePatch updates and supports unsubscribe', () => {

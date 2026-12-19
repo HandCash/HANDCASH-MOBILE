@@ -45,7 +45,7 @@ import {
   type OriginMove,
 } from './durableStoreNative'
 import { createImportFocusCoordinator } from './migrationFocus'
-import { attachRustMobileRuntimeIfAvailable } from './rustEngineNative'
+import { attachRustMobileRuntimeIfAvailable, getRustMobileBridge } from './rustEngineNative'
 
 type BridgeStatus = {
   online: boolean
@@ -244,6 +244,17 @@ export function installMobileBridge(): void {
     safeStorageAvailable: async () => {
       const status = await nativeDeviceAuthStatus()
       return status.available
+    },
+    vaultOpenError: async () => {
+      const rust = getRustMobileBridge()
+      if (!rust) return null
+      try {
+        const st = await rust.status()
+        if (!st.available) return null
+        return await rust.vaultOpenError()
+      } catch {
+        return null
+      }
     },
     deviceAuthStatus: () => nativeDeviceAuthStatus(),
     deviceAuthEnroll: (secret: string) => nativeDeviceAuthEnroll(secret),

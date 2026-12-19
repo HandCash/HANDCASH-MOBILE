@@ -69,16 +69,18 @@ export interface RustMobileBridge {
   status(): Promise<{ available: boolean; error?: string }>
   invoke<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
   notifyLifecycle(event: 'pause' | 'resume' | 'online' | 'low_memory'): Promise<void>
+  vaultOpenError(): Promise<string | null>
   toolboxDb: {
     call<T = unknown>(dbName: string, op: string, params?: Record<string, unknown>): Promise<T>
   }
   engine: {
+    status(): Promise<Record<string, unknown>>
     activateAccount(accountId: string): Promise<{
       accountId: string
       generation: number
       balance: NonNullable<RustEnginePatch['balance']>
     }>
-    lock(): Promise<void>
+    lock(): Promise<boolean>
     importBrc38(
       accountId: string,
       generation: number,
@@ -139,17 +141,38 @@ export interface RustMobileBridge {
       expectedOrigin?: string
       beefBytes?: Uint8Array
       beefBase64?: string
-    }): Promise<unknown>
-    syncHeaders(accountId: string, generation: number): Promise<number | null>
+    }): Promise<
+      | {
+          status: 'proven'
+          originOutpoint: string
+          tipOutpoint: string
+          path: string[]
+          contentType: string
+          name?: string | null
+          issuer?: string | null
+        }
+      | {
+          status: 'unproven'
+          reason: string
+          missingTxid?: string | null
+        }
+    >
+    syncHeaders(accountId: string, generation: number): Promise<{ tipHeight: number | null }>
     runProofPoll(
       accountId: string,
       generation: number,
     ): Promise<{ tipHeight: number | null; broadcastsAccepted: number; proofsSettled: number }>
-    runBrc150Pass(accountId: string, generation: number, maxItems?: number): Promise<number>
+    runBrc150Pass(accountId: string, generation: number, maxItems?: number): Promise<{ provenCount: number }>
     sealDeltaSegment(
       accountId: string,
       generation: number,
-    ): Promise<{ segmentId: string; rootHash: string; factCount: number } | null>
+    ): Promise<{
+      segmentId: string
+      rootHash: string
+      factCount: number
+      sealedAtMs: number
+      uploadedAtMs: number | null
+    } | null>
     onPatch(handler: (patch: RustEnginePatch) => void): () => void
   }
 }
@@ -210,14 +233,20 @@ export function createRustMobileBridge(
         // Native runtime may not be bundled in TS-only builds.
       }
     },
+    vaultOpenError: async () => {
+      const res = await invoke<string | null>('durable.vaultOpenError', {})
+      return typeof res === 'string' && res.length > 0 ? res : null
+    },
     toolboxDb: {
       call: <T = unknown>(dbName: string, op: string, params?: Record<string, unknown>) =>
         invoke<T>('toolboxDb.call', { dbName, op, params: params ?? {} }),
     },
     engine: {
+      status: () => invoke<Record<string, unknown>>('engine.status', {}),
       activateAccount: (accountId) => invoke('engine.activateAccount', { accountId }),
       lock: async () => {
-        await invoke('engine.lock', {})
+        const res = await invoke<{ ok?: boolean }>('engine.lock', {})
+        return res?.ok !== false
       },
       importBrc38: (accountId, generation, json) =>
         invoke('engine.importBrc38', { accountId, generation, json }),
@@ -272,17 +301,17 @@ export function createRustMobileBridge(
           accountId,
           generation,
         })
-        return res.tipHeight ?? null
+        return { tipHeight: res.tipHeight ?? null }
       },
       runProofPoll: (accountId, generation) =>
         invoke('engine.runProofPoll', { accountId, generation }),
       runBrc150Pass: async (accountId, generation, maxItems = 5) => {
-        const res = await invoke<{ proven: number }>('engine.runBrc150Pass', {
+        const res = await invoke<{ proven?: number; provenCount?: number }>('engine.runBrc150Pass', {
           accountId,
           generation,
           maxItems,
         })
-        return res.proven
+        return { provenCount: res.provenCount ?? res.proven ?? 0 }
       },
       sealDeltaSegment: (accountId, generation) =>
         invoke('engine.sealDeltaSegment', { accountId, generation }),
@@ -332,6 +361,13 @@ export async function attachRustMobileRuntimeIfAvailable(
   }
   target.toolboxDb = bridge.toolboxDb
   target.engine = bridge.engine
+  target.vaultOpenError = async () => {
+    try {
+      return await bridge.vaultOpenError()
+    } catch {
+      return null
+    }
+  }
   console.info('[rust-mobile] attached headless Rust SQLite WAL + WalletEngine bridge')
   return true
 }

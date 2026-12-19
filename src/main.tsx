@@ -12,6 +12,7 @@ import { drainNativeCrashReport } from './crashReportNative'
 import { App } from '@handcash/wallet-ui/App'
 import { startHandCashTheme } from '@handcash/wallet-ui/wallet/handcashTheme'
 import { installKeyboardInset } from '@handcash/wallet-ui/wallet/keyboardInset'
+import { startLayoutViewport } from '@handcash/wallet-ui/wallet/layoutViewport'
 import { installCapacitorKeyboard } from './capacitorKeyboard'
 import { installDeepLinks } from './deepLinks'
 import { startMobileChromeTheme } from './mobileChromeTheme'
@@ -20,8 +21,9 @@ installArgon2WorkerBackend()
 installBackgroundRuntime()
 void drainNativeCrashReport()
 
-// Same appearance stack as Desktop — system / light / dark from Settings.
+// Same appearance and responsive viewport tracking as Desktop.
 startHandCashTheme()
+startLayoutViewport()
 startMobileChromeTheme()
 
 document.documentElement.classList.add('platform-mobile')
