@@ -13,8 +13,9 @@ Desktop and Mobile must **never** drift into two wallet UIs. The clever cut is n
             ▼                                           ▼
 ┌───────────────────────┐                 ┌───────────────────────┐
 │ Desktop shell         │                 │ Mobile shell          │
-│ electron/ + main.tsx  │                 │ Capacitor + bridge    │
-│ BRC-100, auto-update  │                 │ APK / iOS, plugins    │
+│ native-desktop/       │                 │ Capacitor + FFI bridge│
+│ handcash-aeon (Rust)  │                 │ (→ handcash-mobile-app│
+│ BRC-100, auto-update  │                 │  on aeon-native)      │
 └───────────────────────┘                 └───────────────────────┘
 ```
 
@@ -24,8 +25,9 @@ Desktop and Mobile must **never** drift into two wallet UIs. The clever cut is n
 |--------|-----------|
 | Send / Collect / Activity / Settings UX | UI core (`HANDCASH-DESKTOP/src`) |
 | Wallet machines, remittance, collectables | UI core |
-| Electron IPC, updater, HTTPS bridge ports | Desktop shell |
-| Capacitor keyboard, biometrics, APK build | Mobile shell |
+| Pure-Rust Desktop host (`handcash-aeon` / `handcash-desktop`), BRC-100 ports, updater | Desktop shell (`HANDCASH-DESKTOP/native-desktop/`) |
+| Headless Rust mobile runtime (`libhandcash_mobile.so` / `handcash-mobile-ffi`) & target `handcash-mobile-app` | `HANDCASH-DESKTOP/native-desktop/crates/` |
+| Capacitor keyboard, biometrics, JNI/Swift adapters, APK/iOS build | Mobile shell (`HANDCASH-MOBILE`) |
 | Platform tweaks that must stay in shared CSS | UI core + `isMobileWalletPlatform()` |
 
 ## Coupling mechanism
