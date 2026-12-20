@@ -66,6 +66,9 @@ const pkg = JSON.parse(
 
 export default defineConfig({
   plugins: [react()],
+  // Share Desktop's public assets (/brand/*, /flags/*.png, /favicon.ico) so
+  // currency flags and brand icons resolve identically on Mobile.
+  publicDir: path.join(DESKTOP_ROOT, 'public'),
   worker: {
     // Wallet Toolbox 2.13 splits its worker bundle; IIFE cannot represent
     // Rollup's resulting multi-chunk graph.
