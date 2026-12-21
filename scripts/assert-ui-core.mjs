@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Prove Mobile is building against a named Desktop UI-core checkout.
+ * Prove Mobile is building against a named pure-Rust Desktop checkout.
  *
  * Writes artifacts/ui-core-pin.json (and optional --out path). Fails closed when
- * the sibling Desktop tree is missing, the @handcash/wallet-ui package is
- * absent, versions disagree, or the Desktop worktree is dirty (unless
- * ALLOW_DIRTY_UI_CORE=1).
+ * the sibling Desktop tree is missing, required Rust mobile crates are absent,
+ * versions disagree with ui-core-source.json, or the Desktop worktree is dirty
+ * (unless ALLOW_DIRTY_UI_CORE=1).
  */
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -14,14 +14,19 @@ import { fileURLToPath } from 'node:url'
 
 const mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktopCandidates = [
+  process.env.HANDCASH_DESKTOP_DIR,
   path.resolve(mobileRoot, '../HANDCASH-DESKTOP'),
   path.resolve(mobileRoot, '../handcash-desktop'),
-  path.resolve(mobileRoot, '../handcash-brc100'),
-]
+].filter(Boolean)
 const desktopRoot = desktopCandidates.find((p) => fs.existsSync(p))
-const uiPkgPath = path.join(desktopRoot || desktopCandidates[0], 'packages/wallet-ui/package.json')
-const desktopPkgPath = path.join(desktopRoot || desktopCandidates[0], 'package.json')
 const mobilePkgPath = path.join(mobileRoot, 'package.json')
+
+const REQUIRED_RUST_PATHS = [
+  'native-desktop/Cargo.toml',
+  'native-desktop/crates/handcash-mobile-app/Cargo.toml',
+  'native-desktop/crates/handcash-mobile-ffi/Cargo.toml',
+  'native-desktop/crates/handcash-platform/Cargo.toml',
+]
 
 const args = process.argv.slice(2)
 const outIdx = args.indexOf('--out')
@@ -31,7 +36,7 @@ const outPath =
     : path.join(mobileRoot, 'artifacts/ui-core-pin.json')
 
 function die(msg) {
-  console.error(`[ui-core] ${msg}`)
+  console.error(`[rust-base] ${msg}`)
   process.exit(1)
 }
 
@@ -46,117 +51,59 @@ function git(cwd, cmd) {
 if (!desktopRoot) {
   die(`Desktop sibling missing — expected one of:\n${desktopCandidates.join('\n')}`)
 }
-if (!fs.existsSync(uiPkgPath)) {
-  die(`@handcash/wallet-ui missing — expected ${uiPkgPath}`)
-}
-if (!fs.existsSync(desktopPkgPath)) {
-  die(`Desktop package.json missing at ${desktopPkgPath}`)
+
+for (const rel of REQUIRED_RUST_PATHS) {
+  const abs = path.join(desktopRoot, rel)
+  if (!fs.existsSync(abs)) {
+    die(`Required pure-Rust mobile path missing: ${abs}`)
+  }
 }
 
-const uiPkg = JSON.parse(fs.readFileSync(uiPkgPath, 'utf8'))
-const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, 'utf8'))
+const versionFile = path.join(desktopRoot, 'VERSION')
+if (!fs.existsSync(versionFile)) {
+  die(`Desktop VERSION file missing at ${versionFile}`)
+}
+const desktopVersion = fs.readFileSync(versionFile, 'utf8').trim()
+if (!desktopVersion) {
+  die(`Desktop VERSION file is empty at ${versionFile}`)
+}
+
 const mobilePkg = JSON.parse(fs.readFileSync(mobilePkgPath, 'utf8'))
-
-if (uiPkg.name !== '@handcash/wallet-ui') {
-  die(`wallet-ui package name is ${uiPkg.name}, expected @handcash/wallet-ui`)
-}
-if (uiPkg.version !== desktopPkg.version) {
-  die(
-    `UI core ${uiPkg.version} ≠ Desktop ${desktopPkg.version} — bump packages/wallet-ui with Desktop`,
-  )
-}
-
 const sha = git(desktopRoot, 'git rev-parse HEAD')
 const short = git(desktopRoot, 'git rev-parse --short HEAD')
 const branch = git(desktopRoot, 'git rev-parse --abbrev-ref HEAD')
 const source = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'ui-core-source.json'), 'utf8'))
-if (source.gitSha !== sha || source.version !== uiPkg.version) {
-  die('Desktop source differs from ui-core-source.json; select and commit the intended core before release.')
+if (source.gitSha !== sha || source.version !== desktopVersion) {
+  die(
+    `Desktop source ${desktopVersion} (${short}) differs from ui-core-source.json ${source.version} (${String(source.gitSha).slice(0, 8)}); select and commit the intended base before release.`,
+  )
 }
+
 const dirty = Boolean(git(desktopRoot, 'git status --porcelain'))
 const allowDirty = process.env.ALLOW_DIRTY_UI_CORE === '1'
-
 if (dirty && !allowDirty) {
   die(
     `Desktop worktree is dirty (sha ${short}). Commit/stash Desktop first, or set ALLOW_DIRTY_UI_CORE=1 for a local experiment.`,
   )
 }
 
-/**
- * The Aeon engine is part of the UI core, so it has to come from the same tree
- * Desktop builds against. Mobile also carries its own `aeon-ui-engine` pin;
- * when the aliases resolved to that instead, a Positioner prop added in
- * Desktop's `vendor/` silently disappeared on the phone — the engine had never
- * heard of it, so it landed in the DOM spread and the panel anchored to the
- * wrong element. A drifted engine must fail the build, not ship.
- */
-function assertAeonEngineFromDesktop() {
-  const entry = path.join(
-    desktopRoot,
-    'vendor/aeon-ui-engine/packages/react/src/index.ts',
-  )
-  if (!fs.existsSync(entry)) {
-    throw new Error(
-      `[ui-core] Desktop does not vendor the Aeon engine at ${entry}`,
-    )
-  }
-  const config = fs.readFileSync(
-    path.join(mobileRoot, 'vite.config.ts'),
-    'utf8',
-  )
-  if (!config.includes('desktopAeonAliases()')) {
-    throw new Error(
-      '[ui-core] vite.config.ts must resolve @aeon-ui/* from Desktop vendor ' +
-        '(desktopAeonAliases); Mobile\'s own aeon-ui-engine pin drifts.',
-    )
-  }
-  console.info(
-    `[ui-core] Aeon engine → ${path.relative(mobileRoot, path.dirname(entry))}`,
-  )
-}
-
-assertAeonEngineFromDesktop()
-
-/**
- * `vite build` bundles whatever parses. Desktop's release CI runs `tsc` and
- * fails; the APK does not, so 0.1.527 reached the phone with a reference to
- * an out-of-scope variable (`actionArgs is not defined` on every bounce
- * deposit) while every Desktop installer for the same core was refused.
- * The core is one tree — hold it to the same check here.
- *
- * Never `npx tsc` — that resolves the wrong npm package (`tsc@2.0.4`).
- * Use Desktop's installed `typescript` binary (CI must `npm ci` there first).
- */
-function assertUiCoreTypechecks() {
-  const tscBin = path.join(desktopRoot, 'node_modules', 'typescript', 'bin', 'tsc')
-  if (!fs.existsSync(tscBin)) {
-    die(
-      `Desktop typescript missing at ${tscBin} — run npm ci in the Desktop checkout before the APK build.`,
-    )
-  }
-  console.info('[ui-core] typechecking Desktop UI core (typescript/bin/tsc --noEmit)…')
-  try {
-    execSync(`"${tscBin}" -p tsconfig.json --noEmit`, { cwd: desktopRoot, stdio: 'inherit' })
-  } catch {
-    die('Desktop UI core does not typecheck — fix it there before building the APK.')
-  }
-}
-
-assertUiCoreTypechecks()
-
 const pin = {
-  schema: 1,
+  schema: 2,
   product: 'handcash-mobile',
+  shell: 'aeon-native-rust',
   mobileVersion: mobilePkg.version,
-  uiCore: {
-    package: '@handcash/wallet-ui',
-    version: uiPkg.version,
-    desktopPackageVersion: desktopPkg.version,
+  rustBase: {
+    crates: [
+      'handcash-mobile-app',
+      'handcash-mobile-ffi',
+      'handcash-platform',
+    ],
+    version: desktopVersion,
     gitSha: sha,
     gitShort: short,
     gitBranch: branch,
     dirty,
-    path: path.relative(mobileRoot, path.join(desktopRoot, 'src')),
+    path: path.relative(mobileRoot, path.join(desktopRoot, 'native-desktop')),
   },
   builtAt: new Date().toISOString(),
 }
@@ -164,5 +111,5 @@ const pin = {
 fs.mkdirSync(path.dirname(outPath), { recursive: true })
 fs.writeFileSync(outPath, `${JSON.stringify(pin, null, 2)}\n`)
 console.info(
-  `[ui-core] pinned @handcash/wallet-ui@${uiPkg.version} (${short}${dirty ? ', dirty' : ''}) → ${path.relative(mobileRoot, outPath)}`,
+  `[rust-base] pinned HANDCASH-DESKTOP/native-desktop@${desktopVersion} (${short}${dirty ? ', dirty' : ''}) → ${path.relative(mobileRoot, outPath)}`,
 )

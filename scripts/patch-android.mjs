@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Post-cap-sync Android patches (manifest, signing, version).
- * Replaces perl one-liners so Linux hosts can produce the same APK as macOS.
+ * Sync pure-Rust Android host sources, manifest, resources, signing config, and
+ * version into `android/` before Gradle assembly.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -50,78 +50,61 @@ export function patchManifest(src) {
   if (!m.includes('android.permission.CAMERA')) {
     m = m.replace(
       /<manifest([^>]*)>/,
-      `<manifest$1>\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`,
+      `<manifest$1>
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`,
     )
   }
-  // Calls: Capacitor's WebChromeClient asks for RECORD_AUDIO and
-  // MODIFY_AUDIO_SETTINGS on every mic request; undeclared, Android denies it.
   if (!m.includes('android.permission.RECORD_AUDIO')) {
     m = m.replace(
       /(<uses-permission android:name="android.permission.CAMERA" \/>)/,
-      `$1\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
+      `$1
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
     )
   }
   if (!m.includes('USE_BIOMETRIC')) {
     m = m.replace(
       /(<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>)/,
-      `$1\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <uses-permission android:name="android.permission.USE_FINGERPRINT" />`,
+      `$1
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />`,
     )
   }
   if (!m.includes('android.permission.FOREGROUND_SERVICE"')) {
     m = m.replace(
       /(<uses-permission android:name="android.permission.USE_FINGERPRINT" \/>)/,
-      `$1\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />`,
+      `$1
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />`,
     )
   }
-  // Android 15 caps dataSync services at 6h per day and the plugin has no
-  // onTimeout, so the capped service is killed and takes the background
-  // wallet bridge with it. specialUse carries no runtime cap.
   m = m.replace(
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
   )
-  m = m.replace(
-    /(android:name="io\.capawesome\.capacitorjs\.plugins\.foregroundservice\.AndroidForegroundService"[^>]*?)android:foregroundServiceType="dataSync"\s*\/>/,
-    `$1android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="${FGS_SUBTYPE}" />
-        </service>`,
-  )
-  // The foreground service's wake lock is ignored in Doze unless the app is
-  // exempt; BackgroundHealthPlugin asks once at unlock.
   if (!m.includes('REQUEST_IGNORE_BATTERY_OPTIMIZATIONS')) {
     m = m.replace(
       /<manifest([^>]*)>/,
-      `<manifest$1>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />`,
+      `<manifest$1>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />`,
     )
   }
   if (!m.includes('USE_FULL_SCREEN_INTENT')) {
     m = m.replace(
       /(<uses-permission android:name="android.permission.POST_NOTIFICATIONS" \/>)/,
-      `$1\n    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />`,
+      `$1
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />`,
     )
   }
-  // The separate in-app browser activity is retired; app tabs are guests in
-  // the wallet activity (AppBrowserGuestPlugin). Drop it from old manifests.
-  m = m.replace(/\s*<activity\s+android:name="\.DappBrowserActivity"[^>]*\/>/g, '')
-  if (!m.includes('AndroidForegroundService')) {
-    m = m.replace(
-      /<\/application>/,
-      `        <receiver android:name="io.capawesome.capacitorjs.plugins.foregroundservice.NotificationActionBroadcastReceiver" android:exported="false" />
-        <service android:name="io.capawesome.capacitorjs.plugins.foregroundservice.AndroidForegroundService" android:exported="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="${FGS_SUBTYPE}" />
-        </service>
-    </application>`,
-    )
-  }
-  // Scope cleartext HTTP strictly to loopback (:3321 BRC-100 bridge) via
-  // network_security_config instead of allowing cleartext globally.
+  m = m.replace(/\s+<usesCleartextTraffic="true"/g, '')
   m = m.replace(/\s+android:usesCleartextTraffic="true"/g, '')
   if (!m.includes('android:networkSecurityConfig=')) {
     m = m.replace(/<application/, '<application android:networkSecurityConfig="@xml/network_security_config"')
   }
-  // Vendor-neutral BRC schemes the wallet claims from the OS. Must stay in step
-  // with `decideWalletDeepLink` — a scheme declared here but refused there just
-  // launches the app and logs. peerpay: is BRC-125, brc29: is a BRC-29 receipt.
   for (const scheme of ['peerpay', 'brc29']) {
     if (m.includes(`android:scheme="${scheme}"`)) continue
     m = m.replace(
@@ -135,15 +118,7 @@ export function patchManifest(src) {
 $1</activity>`,
     )
   }
-  if (!m.includes('windowSoftInputMode')) {
-    m = m.replace(
-      /android:launchMode="singleTask"/,
-      'android:launchMode="singleTask"\n            android:windowSoftInputMode="adjustPan"',
-    )
-  } else {
-    m = m.replace(/android:windowSoftInputMode="adjustResize"/g, 'android:windowSoftInputMode="adjustPan"')
-  }
-  if (m.includes('android:allowBackup="true"')) {
+  if (!m.includes('android:allowBackup="false"')) {
     m = m.replace(/android:allowBackup="true"/, 'android:allowBackup="false"')
   }
   if (!m.includes('fullBackupContent')) {
@@ -152,42 +127,57 @@ $1</activity>`,
       'android:allowBackup="false"\n        android:fullBackupContent="false"\n        android:dataExtractionRules="@xml/data_extraction_rules"',
     )
   }
-  m = m.replace(
-    /android:dataExtractionRules="\/data_extraction_rules"/g,
-    'android:dataExtractionRules="@xml/data_extraction_rules"',
-  )
+  if (m.includes('FOREGROUND_SERVICE_SPECIAL_USE') && !m.includes('PROPERTY_SPECIAL_USE_FGS_SUBTYPE') && m.includes('AndroidForegroundService')) {
+    m = m.replace(
+      /(android:name="[^"]*AndroidForegroundService"[^>]*?)android:foregroundServiceType="dataSync"\s*\/>/,
+      `$1android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="${FGS_SUBTYPE}" />
+        </service>`,
+    )
+  }
   return m
 }
 
 export function patchGradle(src, version, versionCode) {
   let g = src
   g = g.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
-  g = g.replace(/versionName\s+"[^"]+"/, `versionName "${version}"`)
-  g = g.replace(/^undefined\s*$/gm, '')
+  g = g.replace(/versionName\s+['"][^'"]+['"]/, `versionName "${version}"`)
 
-  if (!g.includes('androidx.webkit:webkit')) {
-    g = g.replace(/(implementation "androidx.core:core-splashscreen:[^"]+")/, '$1\n    implementation "androidx.webkit:webkit:1.12.1"')
+  if (!g.includes('androidx.games:games-activity')) {
+    g = g.replace(
+      /dependencies\s*\{\n/,
+      `dependencies {
+    implementation 'androidx.games:games-activity:4.4.0'
+`,
+    )
   }
   if (!g.includes('androidx.biometric:biometric')) {
     g = g.replace(
-      /(implementation "androidx.core:core-splashscreen:[^"]+")/,
-      `$1\n    implementation "androidx.biometric:biometric:1.1.0"`,
+      /dependencies\s*\{\n/,
+      `dependencies {
+    implementation 'androidx.biometric:biometric:1.1.0'
+`,
     )
   }
-
+  if (!g.includes('androidx.appcompat:appcompat')) {
+    g = g.replace(
+      /dependencies\s*\{\n/,
+      `dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+`,
+    )
+  }
   if (!g.includes('buildConfig true')) {
     g = g.replace(
       /android \{\n/,
       `android {
     buildFeatures {
+        prefab true
         buildConfig true
     }
 `,
     )
   }
-
-  // Release signing from private CI/local env. Lab keystore is debug-only and
-  // must never be committed (public repo) — CI restores it from a secret.
   if (!g.includes('handcashRelease')) {
     const labBlock = fs.existsSync(keystorePath)
       ? `
@@ -213,69 +203,24 @@ export function patchGradle(src, version, versionCode) {
 `,
     )
     if (fs.existsSync(keystorePath)) {
-      g = g.replace(
-        /buildTypes \{\n\s*release \{/,
-        `buildTypes {
-        debug {
-            signingConfig signingConfigs.lab
-        }
-        release {`,
-      )
+      g = g.replace(/debug\s*\{/, `debug {
+            signingConfig signingConfigs.lab`)
     }
     g = g.replace(
-      /release \{/,
+      /release\s*\{/,
       `release {
             signingConfig signingConfigs.handcashRelease
             debuggable false`,
     )
   }
-
   return g
 }
 
-function ensureDataExtractionRules() {
-  if (fs.existsSync(rulesPath)) return
-  const template = path.join(nativeRoot, 'data_extraction_rules.xml')
-  if (fs.existsSync(template)) {
-    write(rulesPath, read(template))
-    return
-  }
-  write(
-    rulesPath,
-    `<?xml version="1.0" encoding="utf-8"?>
-<data-extraction-rules>
-    <cloud-backup disableIfNoEncryptionCapabilities="true">
-        <exclude domain="root" />
-        <exclude domain="file" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="external" />
-    </cloud-backup>
-    <device-transfer>
-        <exclude domain="root" />
-        <exclude domain="file" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="external" />
-    </device-transfer>
-</data-extraction-rules>
-`,
-  )
-}
-
-function ensureNetworkSecurityConfig() {
-  write(
-    networkSecurityPath,
-    `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
-</network-security-config>
-`,
-  )
+function ensureXmlDefaults() {
+  const rulesTemplate = path.join(nativeRoot, 'res/xml/data_extraction_rules.xml')
+  if (fs.existsSync(rulesTemplate)) write(rulesPath, read(rulesTemplate))
+  const netTemplate = path.join(nativeRoot, 'res/xml/network_security_config.xml')
+  if (fs.existsSync(netTemplate)) write(networkSecurityPath, read(netTemplate))
 }
 
 function ensureLabKeystore() {
@@ -283,7 +228,6 @@ function ensureLabKeystore() {
   const fromEnv = process.env.HANDCASH_ANDROID_LAB_KEYSTORE?.trim()
   if (fromEnv && fs.existsSync(fromEnv)) {
     fs.copyFileSync(fromEnv, keystorePath)
-    console.log(`[patch-android] copied lab keystore from HANDCASH_ANDROID_LAB_KEYSTORE`)
     return true
   }
   return false
@@ -293,44 +237,34 @@ function main() {
   const mobilePkg = JSON.parse(read(path.join(mobileRoot, 'package.json')))
   const version = mobilePkg.version
   const versionCode = computeVersionCode(version)
-
   const hasKeystore = ensureLabKeystore()
-  if (!hasKeystore) {
-    console.warn(
-      `[patch-android] WARNING: ${keystorePath} missing — debug APK will use this machine's ~/.android/debug.keystore.`,
-    )
-    console.warn(
-      '[patch-android] Debug signer is local; releases require HANDCASH_ANDROID_KEYSTORE and the expected certificate fingerprint.',
-    )
-    console.warn(
-      '[patch-android] Fix: on Mac run  bash scripts/export-lab-keystore.sh',
-    )
-    console.warn('[patch-android]       (copies ~/.android/debug.keystore — same key your Mac builds use)')
-    console.warn('[patch-android]       copy that file to Linux, rebuild, or uninstall the old app first.')
-  }
 
-  write(manifestPath, patchManifest(read(manifestPath)))
+  const nativeManifest = path.join(nativeRoot, 'AndroidManifest.xml')
+  if (fs.existsSync(nativeManifest)) {
+    write(manifestPath, patchManifest(read(nativeManifest)))
+  } else {
+    write(manifestPath, patchManifest(read(manifestPath)))
+  }
   write(gradlePath, patchGradle(read(gradlePath), version, versionCode))
-  ensureDataExtractionRules()
-  ensureNetworkSecurityConfig()
+  ensureXmlDefaults()
 
   const nativeDst = path.join(androidRoot, 'app/src/main/java/io/handcash/mobile')
-  // `android/` persists between builds, so a source deleted here would otherwise
-  // keep compiling from the last copy.
-  const RETIRED_NATIVE = ['DappBrowserActivity.java', 'DappBrowserPlugin.java', 'DirectSessionPlugin.java']
-  for (const name of RETIRED_NATIVE) {
-    fs.rmSync(path.join(nativeDst, name), { force: true })
-  }
-  if (fs.existsSync(nativeRoot) && fs.existsSync(nativeDst)) {
-    for (const name of fs.readdirSync(nativeRoot)) {
-      if (!name.endsWith('.java')) continue
-      fs.copyFileSync(path.join(nativeRoot, name), path.join(nativeDst, name))
+  fs.mkdirSync(nativeDst, { recursive: true })
+  // Remove retired Capacitor Java files from persistent android/ build trees.
+  for (const name of fs.readdirSync(nativeDst)) {
+    if (name.endsWith('.java') && !fs.existsSync(path.join(nativeRoot, name))) {
+      fs.rmSync(path.join(nativeDst, name), { force: true })
     }
+  }
+  for (const name of fs.readdirSync(nativeRoot)) {
+    if (!name.endsWith('.java')) continue
+    fs.copyFileSync(path.join(nativeRoot, name), path.join(nativeDst, name))
   }
 
   const resSrc = path.join(nativeRoot, 'res')
   const resDst = path.join(androidRoot, 'app/src/main/res')
-  if (fs.existsSync(resSrc) && fs.existsSync(resDst)) {
+  if (fs.existsSync(resSrc)) {
+    fs.mkdirSync(resDst, { recursive: true })
     fs.cpSync(resSrc, resDst, { recursive: true })
   }
 

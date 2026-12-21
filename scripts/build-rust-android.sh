@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
-# Build headless Rust handcash-mobile-ffi (`libhandcash_mobile.so`) for Android
-# with [profile.mobile-release] and 16 KB ELF page alignment (Android 15+).
+# Build pure-Rust HandCash mobile library (`handcash-mobile-app` -> `libhandcash_mobile_app.so`,
+# or `handcash-mobile-ffi` -> `libhandcash_mobile.so`) for Android with [profile.mobile-release]
+# and 16 KB ELF page alignment (Android 15+).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DESKTOP_DIR="${HANDCASH_DESKTOP_DIR:-$ROOT/../HANDCASH-DESKTOP}"
 NATIVE_DIR="$DESKTOP_DIR/native-desktop"
 MANIFEST="$NATIVE_DIR/Cargo.toml"
-FFI_MANIFEST="$NATIVE_DIR/crates/handcash-mobile-ffi/Cargo.toml"
+RUST_PKG="${RUST_MOBILE_PACKAGE:-handcash-mobile-app}"
+case "$RUST_PKG" in
+  handcash-mobile-app) LIB_FILE="libhandcash_mobile_app.so" ;;
+  handcash-mobile-ffi) LIB_FILE="libhandcash_mobile.so" ;;
+  *)
+    echo "ERROR: Unsupported RUST_MOBILE_PACKAGE: $RUST_PKG (expected handcash-mobile-app or handcash-mobile-ffi)" >&2
+    exit 1
+    ;;
+esac
+PKG_MANIFEST="$NATIVE_DIR/crates/$RUST_PKG/Cargo.toml"
 OUT_DIR="${HANDCASH_ANDROID_JNILIBS:-$ROOT/android/app/src/main/jniLibs}"
 ABIS="${HANDCASH_ANDROID_ABIS:-arm64-v8a}"
-MIN_SDK="${HANDCASH_ANDROID_MIN_SDK:-23}"
+MIN_SDK="${HANDCASH_ANDROID_MIN_SDK:-29}"
 NDK_VERSION="${HANDCASH_ANDROID_NDK_VERSION:-27.2.12479018}"
 
 if [[ -d "$HOME/.cargo/bin" && ":$PATH:" != *":$HOME/.cargo/bin:"* ]]; then
@@ -22,13 +32,13 @@ if [[ ! -f "$MANIFEST" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$FFI_MANIFEST" ]]; then
-  echo "ERROR: Missing $FFI_MANIFEST — Desktop checkout at $DESKTOP_DIR does not include handcash-mobile-ffi." >&2
+if [[ ! -f "$PKG_MANIFEST" ]]; then
+  echo "ERROR: Missing $PKG_MANIFEST — Desktop checkout at $DESKTOP_DIR does not include $RUST_PKG." >&2
   exit 1
 fi
 
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustup >/dev/null 2>&1; then
-  echo "ERROR: Rust toolchain (cargo + rustup) is required to build libhandcash_mobile.so" >&2
+  echo "ERROR: Rust toolchain (cargo + rustup) is required to build $LIB_FILE" >&2
   exit 1
 fi
 
@@ -76,8 +86,6 @@ fi
 export ANDROID_NDK_HOME
 echo "[build-rust-android] using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 
-# Fail clearly if the NDK LLVM toolchain is for a different host architecture
-# (Google's Linux NDK ships linux-x86_64 prebuilts only; Linux aarch64 needs CI or an arm64 NDK).
 host_os="$(uname -s)"
 host_arch="$(uname -m)"
 if [[ "$host_os" == "Linux" && ("$host_arch" == "aarch64" || "$host_arch" == "arm64") ]]; then
@@ -85,7 +93,7 @@ if [[ "$host_os" == "Linux" && ("$host_arch" == "aarch64" || "$host_arch" == "ar
     clang_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name clang -type f 2>/dev/null | head -n 1 || true)"
     if [[ -z "$clang_bin" ]] || ! "$clang_bin" --version >/dev/null 2>&1; then
       echo "ERROR: Android NDK at $ANDROID_NDK_HOME cannot execute on Linux $host_arch (Google NDK is x86_64-only)." >&2
-      echo "Build the Hybrid Rust APK on x86_64 Linux (GitHub Actions release-apk.yml) or macOS, or set ANDROID_NDK_HOME to a Linux aarch64 NDK." >&2
+      echo "Build the pure-Rust APK on x86_64 Linux (GitHub Actions release-apk.yml) or macOS, or set ANDROID_NDK_HOME to a Linux aarch64 NDK." >&2
       exit 1
     fi
   fi
@@ -104,8 +112,6 @@ abi_to_rust_target() {
   esac
 }
 
-# Ensure every required Rust target (e.g. aarch64-linux-android) is installed on
-# the toolchain selected by native-desktop/rust-toolchain.toml.
 installed_targets="$(cd "$NATIVE_DIR" && rustup target list --installed)"
 ABI_ARGS=()
 for abi in $ABIS; do
@@ -116,8 +122,7 @@ for abi in $ABIS; do
     installed_targets="$(cd "$NATIVE_DIR" && rustup target list --installed)"
   fi
   ABI_ARGS+=("-t" "$abi")
-  # Remove any stale library for this ABI so a failed build cannot ship old code.
-  rm -f "$OUT_DIR/$abi/libhandcash_mobile.so"
+  rm -f "$OUT_DIR/$abi/$LIB_FILE"
 done
 
 mkdir -p "$OUT_DIR"
@@ -130,16 +135,16 @@ export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
   "${ABI_ARGS[@]}" \
   -o "$OUT_DIR" \
   build \
-  -p handcash-mobile-ffi \
+  -p "$RUST_PKG" \
   --profile mobile-release)
 
 for abi in $ABIS; do
-  so_path="$OUT_DIR/$abi/libhandcash_mobile.so"
+  so_path="$OUT_DIR/$abi/$LIB_FILE"
   if [[ ! -s "$so_path" ]]; then
     echo "ERROR: Expected non-empty $so_path after cargo-ndk build" >&2
     exit 1
   fi
 done
 
-echo "[build-rust-android] built libhandcash_mobile.so for ($ABIS) -> $OUT_DIR"
-ls -lh "$OUT_DIR"/*/libhandcash_mobile.so
+echo "[build-rust-android] built $LIB_FILE for ($ABIS) -> $OUT_DIR"
+ls -lh "$OUT_DIR"/*/$LIB_FILE

@@ -79,7 +79,7 @@ export ALLOW_DIRTY_UI_CORE="${ALLOW_DIRTY_UI_CORE:-1}"
 
 DESKTOP_ROOT="$(cd "$ROOT/../HANDCASH-DESKTOP" && pwd)"
 DESKTOP_SHA="$(git -C "$DESKTOP_ROOT" rev-parse HEAD)"
-DESKTOP_VER="$(node -p "require('$DESKTOP_ROOT/packages/wallet-ui/package.json').version")"
+DESKTOP_VER="$(tr -d '[:space:]' < "$DESKTOP_ROOT/VERSION")"
 
 UI_PIN_FILE="$ROOT/ui-core-source.json"
 UI_PIN_BACKUP=""
