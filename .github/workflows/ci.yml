@@ -36,6 +36,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: HANDCASH-MOBILE/package-lock.json
+
+      - name: Install Mobile deps
+        working-directory: HANDCASH-MOBILE
+        run: npm ci
 
       - name: Verify pure-Rust base pin
         working-directory: HANDCASH-MOBILE
