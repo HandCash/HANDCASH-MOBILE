@@ -34,6 +34,8 @@ test('APK builds pure-Rust library before Gradle, verifies lib presence, and rot
   assert.ok(rustBuildIdx > patchIdx, 'build-rust-android.sh must run after patch-android.mjs')
   assert.ok(gradleIdx > rustBuildIdx, 'build-rust-android.sh must precede Gradle assemble')
   assert.ok(verifyIdx > gradleIdx, 'APK verification for Rust .so must follow Gradle assemble')
+  assert.ok(!script.includes('unzip -l "$APK" | grep -q'), 'must not pipe unzip directly to grep -q under pipefail')
+  assert.ok(script.includes('apk_entries="$(unzip -Z1 "$APK")"'), 'must capture APK entries before grep -Fxq')
   assert.ok(rotateIdx > verifyIdx, 'v3 lineage rotation must run for release APKs')
   assert.ok(script.includes('signing-lineage.bin'))
   assert.ok(!script.includes('capacitor sync'))

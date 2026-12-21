@@ -153,8 +153,10 @@ else
 fi
 
 # Fail closed if the expected Rust native library is missing from the built APK.
+# Capture entries first so grep -q cannot trigger SIGPIPE on unzip under pipefail.
+apk_entries="$(unzip -Z1 "$APK")"
 for abi in $HANDCASH_ANDROID_ABIS; do
-  if ! unzip -l "$APK" | grep -q "lib/${abi}/${LIB_FILE}"; then
+  if ! grep -Fxq "lib/${abi}/${LIB_FILE}" <<< "$apk_entries"; then
     echo "ERROR: APK missing lib/${abi}/${LIB_FILE} — refusing unbundled build." >&2
     exit 1
   fi
