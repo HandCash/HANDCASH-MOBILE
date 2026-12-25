@@ -1,7 +1,15 @@
 package io.handcash.mobile;
 
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -11,6 +19,8 @@ import androidx.core.view.WindowInsetsCompat;
 import com.google.androidgamesdk.GameActivity;
 
 import java.io.File;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Thin pure-Rust native Android host (`GameActivity` -> `libhandcash_mobile_app.so`).
@@ -29,6 +39,8 @@ import java.io.File;
  */
 public class HandCashActivity extends GameActivity {
     public static final long SUSPEND_GAP_THRESHOLD_MS = 15_000L;
+    private static final String CRASH_LOG_REL_PATH = "logs/handcash-mobile-crash.log";
+    private static final int MAX_CRASH_LOG_BYTES = 16 * 1024;
 
     static {
         System.loadLibrary("handcash_mobile_app");
@@ -60,6 +72,7 @@ public class HandCashActivity extends GameActivity {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         installInsetsListener();
+        maybeShowPreviousCrashLog(filesDir);
     }
 
     @Override
@@ -115,6 +128,72 @@ public class HandCashActivity extends GameActivity {
             return windowInsets;
         });
         ViewCompat.requestApplyInsets(root);
+    }
+
+    private void maybeShowPreviousCrashLog(File filesDir) {
+        try {
+            final File crashFile = new File(filesDir, CRASH_LOG_REL_PATH);
+            if (!crashFile.isFile() || crashFile.length() <= 0L) {
+                return;
+            }
+            final String logText = readFileTailUtf8(crashFile, MAX_CRASH_LOG_BYTES).trim();
+            if (logText.isEmpty()) {
+                return;
+            }
+            View root = getWindow() != null ? getWindow().getDecorView() : null;
+            if (root == null) return;
+            root.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    float density = Math.max(getResources().getDisplayMetrics().density, 1f);
+                    int pad = Math.round(16f * density);
+                    TextView textView = new TextView(this);
+                    textView.setText(logText);
+                    textView.setTypeface(Typeface.MONOSPACE);
+                    textView.setTextSize(11f);
+                    textView.setTextIsSelectable(true);
+                    textView.setPadding(pad, pad, pad, pad);
+
+                    ScrollView scrollView = new ScrollView(this);
+                    scrollView.addView(textView);
+
+                    new AlertDialog.Builder(this)
+                            .setTitle("Previous crash log")
+                            .setView(scrollView)
+                            .setPositiveButton("Copy", (dialog, which) -> {
+                                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                if (cm != null) {
+                                    cm.setPrimaryClip(ClipData.newPlainText("HandCash crash log", logText));
+                                    Toast.makeText(this, "Crash log copied", Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                            .setNeutralButton("Clear", (dialog, which) -> {
+                                //noinspection ResultOfMethodCallIgnored
+                                crashFile.delete();
+                                Toast.makeText(this, "Crash log cleared", Toast.LENGTH_SHORT).show();
+                            })
+                            .setNegativeButton("Close", null)
+                            .show();
+                } catch (Throwable ignored) {
+                    // Never let diagnostic UI interfere with wallet startup.
+                }
+            });
+        } catch (Throwable ignored) {
+            // Never let diagnostic UI interfere with wallet startup.
+        }
+    }
+
+    private static String readFileTailUtf8(File file, int maxBytes) throws Exception {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long len = raf.length();
+            long start = Math.max(0L, len - maxBytes);
+            int toRead = (int) Math.min(len - start, maxBytes);
+            byte[] buf = new byte[toRead];
+            raf.seek(start);
+            raf.readFully(buf);
+            String text = new String(buf, StandardCharsets.UTF_8);
+            return start > 0L ? "...\n" + text : text;
+        }
     }
 
     // --- JNI callbacks expected by handcash-mobile-app/src/android_adapters.rs ---

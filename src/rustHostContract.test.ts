@@ -23,6 +23,8 @@ test('pure-Rust Android host matches handcash-mobile-app JNI contract and Keysto
   assert.ok(activity.includes('getFilesDir()'))
   assert.ok(activity.includes('getNoBackupFilesDir()'))
   assert.ok(activity.includes('SUSPEND_GAP_THRESHOLD_MS = 15_000L'))
+  assert.ok(activity.includes('logs/handcash-mobile-crash.log'))
+  assert.ok(activity.includes('maybeShowPreviousCrashLog('))
 
   for (const cb of [
     'getOrCreateVaultSealKey(boolean createIfMissing)',
