@@ -137,10 +137,31 @@ bash "$ROOT/scripts/build-rust-android.sh"
 (
   cd android
   if [[ "${HANDCASH_BUILD_TYPE:-release}" == "debug" ]]; then
-    ./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} assembleDebug
+    GRADLE_TASK=assembleDebug
   else
-    ./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} assembleRelease
+    GRADLE_TASK=assembleRelease
   fi
+  GRADLE_LOG="$(mktemp)"
+  trap 'rm -f "$GRADLE_LOG"' EXIT
+  attempt=1
+  max_attempts=3
+  while true; do
+    set +e
+    ./gradlew ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"} "$GRADLE_TASK" 2>&1 | tee "$GRADLE_LOG"
+    status="${PIPESTATUS[0]}"
+    set -e
+    if [[ "$status" -eq 0 ]]; then
+      break
+    fi
+    if (( attempt < max_attempts )) && grep -Eqi 'status code 429|Too Many Requests|Could not GET|Could not HEAD' "$GRADLE_LOG"; then
+      backoff=$((attempt * 15))
+      echo "[build-apk] Gradle hit transient Maven/network error (attempt ${attempt}/${max_attempts}); retrying in ${backoff}s…" >&2
+      sleep "$backoff"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    exit "$status"
+  done
 )
 
 MOBILE_VERSION="$(node -p "require('./package.json').version")"

@@ -38,3 +38,13 @@ test('release APK workflow provisions Rust aarch64 target, cargo-ndk, and Androi
   assert.ok(workflow.includes('HANDCASH_DESKTOP_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP'))
   assert.ok(workflow.includes('HANDCASH_ANDROID_ABIS: arm64-v8a'))
 })
+
+test('release APK workflow caches Gradle packages and wrapper before build-apk.sh', () => {
+  const gradleCacheIdx = workflow.indexOf('- name: Cache Gradle packages and wrapper')
+  const buildIdx = workflow.indexOf('run: bash scripts/build-apk.sh')
+  assert.ok(gradleCacheIdx >= 0, 'release workflow must cache Gradle')
+  assert.ok(buildIdx > gradleCacheIdx, 'Gradle cache must precede build-apk.sh')
+  const cacheStep = workflow.slice(gradleCacheIdx, buildIdx)
+  assert.ok(cacheStep.includes('~/.gradle/caches'))
+  assert.ok(cacheStep.includes('~/.gradle/wrapper'))
+})

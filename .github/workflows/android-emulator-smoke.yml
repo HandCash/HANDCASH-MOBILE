@@ -1,0 +1,134 @@
+name: Android Emulator Smoke Test
+
+on:
+  push:
+    branches:
+      - 'debug/*'
+  workflow_dispatch:
+
+jobs:
+  emulator-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout mobile repo
+        uses: actions/checkout@v4
+        with:
+          path: HANDCASH-MOBILE
+
+      - name: Read pinned Desktop source
+        id: core
+        run: echo "sha=$(node -p "require('./HANDCASH-MOBILE/ui-core-source.json').gitSha")" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Desktop pure-Rust base sibling
+        uses: actions/checkout@v4
+        with:
+          repository: HandCash/HANDCASH-DESKTOP
+          path: HANDCASH-DESKTOP
+          ref: ${{ steps.core.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: HANDCASH-MOBILE/package-lock.json
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('HANDCASH-DESKTOP/mobile-android/**/*.gradle*', 'HANDCASH-DESKTOP/mobile-android/gradle/wrapper/gradle-wrapper.properties', 'HANDCASH-MOBILE/scripts/patch-android.mjs') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
+      - name: Setup Rust (Android x86_64 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - name: Cache Cargo registry and Rust Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            HANDCASH-DESKTOP/native-desktop/target
+          key: rust-android-x86_64-${{ runner.os }}-${{ hashFiles('HANDCASH-DESKTOP/native-desktop/Cargo.lock') }}
+          restore-keys: |
+            rust-android-x86_64-${{ runner.os }}-
+            rust-android-${{ runner.os }}-
+
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
+          cargo ndk --version
+
+      - name: Ensure Android NDK
+        env:
+          HANDCASH_ANDROID_NDK_VERSION: '27.2.12479018'
+        run: |
+          NDK_DIR="$ANDROID_HOME/ndk/$HANDCASH_ANDROID_NDK_VERSION"
+          if [ ! -d "$NDK_DIR/toolchains/llvm/prebuilt" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;${HANDCASH_ANDROID_NDK_VERSION}" < <(yes)
+          fi
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Build x86_64 debug APK
+        working-directory: HANDCASH-MOBILE
+        env:
+          HANDCASH_BUILD_TYPE: debug
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+          HANDCASH_DESKTOP_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP
+          HANDCASH_ANDROID_ABIS: x86_64
+          HANDCASH_ANDROID_NDK_VERSION: '27.2.12479018'
+          CARGO_TARGET_DIR: ${{ github.workspace }}/HANDCASH-DESKTOP/native-desktop/target
+        run: bash scripts/build-apk.sh
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot Android API 35 emulator and capture launch logs
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -x
+            APK=$(ls HANDCASH-MOBILE/artifacts/*.apk | head -n 1)
+            adb logcat -c
+            adb install -r "$APK"
+            adb shell am start -W -n io.handcash.mobile/.HandCashActivity || true
+            for i in 1 2 3 4 5 6; do
+              sleep 2
+              echo "=== tick $i pidof ==="
+              adb shell pidof io.handcash.mobile || echo 'NOT RUNNING'
+            done
+            echo "=== CRASH LOG FILE ==="
+            adb shell run-as io.handcash.mobile cat files/logs/handcash-mobile-crash.log 2>&1 || true
+            echo "=== LOGCAT CRASH/ERRORS ==="
+            adb logcat -d -v time | grep -iE 'handcash|AndroidRuntime|FATAL|SIGSEGV|SIGABRT|panic|GameActivity|wgpu|vulkan|UnsatisfiedLink|ClassNotFound|NoSuchMethod|RegisterNatives|DEBUG' | tail -n 200 || true
+            echo "=== LOGCAT TAIL ==="
+            adb logcat -d -v time AndroidRuntime:E HandCashMobile:V DEBUG:V libc:F *:S | tail -n 120 || true

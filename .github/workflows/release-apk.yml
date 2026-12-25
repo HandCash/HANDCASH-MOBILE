@@ -60,6 +60,16 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('HANDCASH-DESKTOP/mobile-android/**/*.gradle*', 'HANDCASH-DESKTOP/mobile-android/gradle/wrapper/gradle-wrapper.properties', 'HANDCASH-MOBILE/scripts/patch-android.mjs') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
       - name: Setup Rust (Android aarch64 target)
         uses: dtolnay/rust-toolchain@stable
         with:
