@@ -116,19 +116,4 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            set -x
-            APK=$(ls HANDCASH-MOBILE/artifacts/*.apk | head -n 1)
-            adb logcat -c
-            adb install -r "$APK"
-            adb shell am start -W -n io.handcash.mobile/.HandCashActivity || true
-            for i in 1 2 3 4 5 6; do
-              sleep 2
-              echo "=== tick $i pidof ==="
-              adb shell pidof io.handcash.mobile || echo 'NOT RUNNING'
-            done
-            echo "=== CRASH LOG FILE ==="
-            adb shell run-as io.handcash.mobile cat files/logs/handcash-mobile-crash.log 2>&1 || true
-            echo "=== LOGCAT CRASH/ERRORS ==="
-            adb logcat -d -v time | grep -iE 'handcash|AndroidRuntime|FATAL|SIGSEGV|SIGABRT|panic|GameActivity|wgpu|vulkan|UnsatisfiedLink|ClassNotFound|NoSuchMethod|RegisterNatives|DEBUG' | tail -n 200 || true
-            echo "=== LOGCAT TAIL ==="
-            adb logcat -d -v time AndroidRuntime:E HandCashMobile:V DEBUG:V libc:F *:S | tail -n 120 || true
+            bash -euc 'APK=$(ls HANDCASH-MOBILE/artifacts/*.apk | head -n 1); echo "Installing $APK"; adb logcat -c; adb install -r "$APK"; adb shell am start -W -n io.handcash.mobile/.HandCashActivity || true; for i in 1 2 3 4 5 6; do sleep 2; echo "=== tick $i pidof ==="; adb shell pidof io.handcash.mobile || echo NOT_RUNNING; done; echo "=== CRASH LOG FILE ==="; adb shell run-as io.handcash.mobile cat files/logs/handcash-mobile-crash.log 2>&1 || true; echo "=== LOGCAT CRASH/ERRORS ==="; adb logcat -d -v time | grep -iE "handcash|AndroidRuntime|FATAL|SIGSEGV|SIGABRT|panic|GameActivity|wgpu|vulkan|UnsatisfiedLink|ClassNotFound|NoSuchMethod|RegisterNatives|DEBUG" | tail -n 200 || true; echo "=== LOGCAT FATAL ==="; adb logcat -d -v time AndroidRuntime:E HandCashMobile:V DEBUG:V libc:F *:S | tail -n 120 || true'
