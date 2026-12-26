@@ -25,7 +25,7 @@ for test in "$ROOT"/native-ios/tests/*.swift; do
   name="$(basename "$test" .swift)"
   mkdir -p "$WORK/$name"
   cp "$test" "$WORK/$name/main.swift"
-  swiftc -O ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} -o "$WORK/$name/run" "$ROOT/native-ios/DurableStore.swift" "$WORK/$name/main.swift"
+  swiftc -O ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} -o "$WORK/$name/run" "$ROOT/native-ios/DurableStore.swift" "$ROOT/native-ios/DurableStorePrompt.swift" "$WORK/$name/main.swift"
   echo "[test-ios-native] $name"
   "$WORK/$name/run" 2>&1 | grep -Ev '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' || exit 1
 done

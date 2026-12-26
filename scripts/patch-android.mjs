@@ -6,6 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { WALLET_DEEP_LINK_SCHEMES, computeMonotonicBuildCode } from './mobile-config.mjs'
 
 const mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const androidRoot = path.join(mobileRoot, 'android')
@@ -34,15 +35,7 @@ function write(p, src) {
 }
 
 export function computeVersionCode(version) {
-  const parts = String(version).split('.').map(Number)
-  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
-    throw new Error(`invalid semver: ${version}`)
-  }
-  if (parts[1] >= 1000 || parts[2] >= 10000) {
-    throw new Error(`semver component out of range for versionCode: ${version}`)
-  }
-  // Strictly monotonic and > legacy 920 (0.1.820); supports up to 999 minors and 9,999 patches.
-  return parts[0] * 10_000_000 + parts[1] * 10_000 + parts[2]
+  return computeMonotonicBuildCode(version, 'versionCode')
 }
 
 export function patchManifest(src) {
@@ -105,7 +98,7 @@ export function patchManifest(src) {
   if (!m.includes('android:networkSecurityConfig=')) {
     m = m.replace(/<application/, '<application android:networkSecurityConfig="@xml/network_security_config"')
   }
-  for (const scheme of ['peerpay', 'brc29']) {
+  for (const scheme of WALLET_DEEP_LINK_SCHEMES) {
     if (m.includes(`android:scheme="${scheme}"`)) continue
     m = m.replace(
       /(\s*)<\/activity>/,
@@ -138,34 +131,29 @@ $1</activity>`,
   return m
 }
 
+const REQUIRED_GRADLE_DEPENDENCIES = [
+  { artifact: 'androidx.games:games-activity', coord: 'androidx.games:games-activity:4.4.0' },
+  { artifact: 'androidx.biometric:biometric', coord: 'androidx.biometric:biometric:1.1.0' },
+  { artifact: 'androidx.appcompat:appcompat', coord: 'androidx.appcompat:appcompat:1.7.0' },
+]
+
+function ensureGradleDependency(src, { artifact, coord }) {
+  if (src.includes(artifact)) return src
+  return src.replace(
+    /dependencies\s*\{\n/,
+    `dependencies {
+    implementation '${coord}'
+`,
+  )
+}
+
 export function patchGradle(src, version, versionCode) {
   let g = src
   g = g.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
   g = g.replace(/versionName\s+['"][^'"]+['"]/, `versionName "${version}"`)
 
-  if (!g.includes('androidx.games:games-activity')) {
-    g = g.replace(
-      /dependencies\s*\{\n/,
-      `dependencies {
-    implementation 'androidx.games:games-activity:4.4.0'
-`,
-    )
-  }
-  if (!g.includes('androidx.biometric:biometric')) {
-    g = g.replace(
-      /dependencies\s*\{\n/,
-      `dependencies {
-    implementation 'androidx.biometric:biometric:1.1.0'
-`,
-    )
-  }
-  if (!g.includes('androidx.appcompat:appcompat')) {
-    g = g.replace(
-      /dependencies\s*\{\n/,
-      `dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-`,
-    )
+  for (const dep of REQUIRED_GRADLE_DEPENDENCIES) {
+    g = ensureGradleDependency(g, dep)
   }
   if (!g.includes('buildConfig true')) {
     g = g.replace(

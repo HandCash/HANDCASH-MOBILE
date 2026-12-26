@@ -84,4 +84,11 @@ test('pure-Rust iOS host preserves Application Support/durable backup exclusion 
   assert.ok(auth.includes('"io.handcash.mobile.device-unlock"'))
   assert.ok(auth.includes('"vault-dek-v1"'))
   assert.ok(auth.includes('"handcash.deviceAuth.installed.v1"'))
+
+  const durableStore = fs.readFileSync(path.join(root, 'native-ios/DurableStore.swift'), 'utf8')
+  const durablePrompt = fs.readFileSync(path.join(root, 'native-ios/DurableStorePrompt.swift'), 'utf8')
+  const iosTestScript = fs.readFileSync(path.join(root, 'scripts/test-ios-native.sh'), 'utf8')
+  assert.ok(!durableStore.includes('import WebKit'), 'DurableStore.swift should remain decoupled from WebKit')
+  assert.ok(durablePrompt.includes('final class DurableStorePrompt: NSObject, WKUIDelegate'))
+  assert.ok(iosTestScript.includes('DurableStorePrompt.swift'))
 })
