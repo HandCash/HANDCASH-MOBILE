@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { computeVersionCode, patchManifest } from '../scripts/patch-android.mjs'
+import { WALLET_DEEP_LINK_SCHEMES } from '../scripts/mobile-config.mjs'
+import { computeVersionCode, patchGradle, patchManifest } from '../scripts/patch-android.mjs'
 import { computeBuildNumber, patchInfo } from '../scripts/patch-ios.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -43,6 +44,44 @@ test('versionCode and iOS build number are strictly monotonic and exceed legacy 
   assert.ok(v820 < v821 && v821 < v1000 && v1000 < v20 && v20 < v100)
   assert.equal(computeBuildNumber('0.1.820'), v820)
   assert.equal(computeBuildNumber('0.2.0'), v20)
+  assert.throws(() => computeVersionCode('0.1'), /invalid semver/)
+  assert.throws(() => computeBuildNumber('0.1000.0'), /out of range/)
+})
+
+test('Android and iOS patchers register identical wallet deep-link schemes', () => {
+  const manifest = '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:allowBackup="true"><activity android:launchMode="singleTask"></activity></application></manifest>'
+  const plistMinimal = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict></dict></plist>'
+  const patchedManifest = patchManifest(manifest)
+  const patchedPlist = patchInfo(plistMinimal)
+  for (const scheme of WALLET_DEEP_LINK_SCHEMES) {
+    assert.ok(patchedManifest.includes(`android:scheme="${scheme}"`), `missing Android scheme ${scheme}`)
+    assert.ok(patchedPlist.includes(`<string>${scheme}</string>`), `missing iOS scheme ${scheme}`)
+  }
+})
+
+test('patchGradle sets version metadata and injects required AndroidX dependencies idempotently', () => {
+  const base = [
+    'android {',
+    '    defaultConfig {',
+    '        versionCode 1',
+    '        versionName "0.0.1"',
+    '    }',
+    '    buildTypes {',
+    '        debug {}',
+    '        release {}',
+    '    }',
+    '}',
+    'dependencies {',
+    '}',
+    '',
+  ].join('\n')
+  const once = patchGradle(base, '0.1.832', 10832)
+  assert.ok(once.includes('versionCode 10832'))
+  assert.ok(once.includes('versionName "0.1.832"'))
+  assert.ok(once.includes('androidx.games:games-activity:4.4.0'))
+  assert.ok(once.includes('androidx.biometric:biometric:1.1.0'))
+  assert.ok(once.includes('androidx.appcompat:appcompat:1.7.0'))
+  assert.equal(patchGradle(once, '0.1.832', 10832), once)
 })
 
 test('iOS Info.plist declares microphone usage and aligned display name', () => {

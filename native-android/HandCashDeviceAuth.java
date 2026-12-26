@@ -76,6 +76,38 @@ public final class HandCashDeviceAuth {
         }
     }
 
+    private interface BiometricFlowRunner<T> {
+        void run(AtomicReference<T> resultRef, CountDownLatch latch) throws Exception;
+    }
+
+    private static String resolveReason(String reason, String fallback) {
+        return (reason == null || reason.trim().isEmpty()) ? fallback : reason;
+    }
+
+    private static <T> T runBiometricFlow(
+            FragmentActivity activity,
+            T interruptedValue,
+            BiometricFlowRunner<T> runner
+    ) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<T> resultRef = new AtomicReference<>(null);
+        activity.runOnUiThread(() -> {
+            try {
+                runner.run(resultRef, latch);
+            } catch (Exception e) {
+                Log.w(TAG, "biometric flow failed", e);
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return interruptedValue;
+        }
+        return resultRef.get();
+    }
+
     /** Returns null on success, or a human-readable error message on failure/cancel. */
     public static String enroll(FragmentActivity activity, byte[] secret, String reason) {
         if (secret == null || secret.length == 0) {
@@ -91,13 +123,8 @@ public final class HandCashDeviceAuth {
             return "Device unlock is not available on this device";
         }
 
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<String> errorRef = new AtomicReference<>(null);
-        final String promptReason = (reason == null || reason.trim().isEmpty())
-                ? "Enable device unlock"
-                : reason;
-
-        activity.runOnUiThread(() -> {
+        final String promptReason = resolveReason(reason, "Enable device unlock");
+        return runBiometricFlow(activity, "cancelled", (errorRef, latch) -> {
             try {
                 KeySelection selection = getOrCreateEnrollKey(activity);
                 Cipher cipher = Cipher.getInstance(TRANSFORMATION);
@@ -161,14 +188,6 @@ public final class HandCashDeviceAuth {
                 latch.countDown();
             }
         });
-
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return "cancelled";
-        }
-        return errorRef.get();
     }
 
     /** Returns decrypted secret bytes on success, or null on cancel/failure. */
@@ -180,61 +199,43 @@ public final class HandCashDeviceAuth {
             return null;
         }
 
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<byte[]> secretRef = new AtomicReference<>(null);
-        final String promptReason = (reason == null || reason.trim().isEmpty())
-                ? "Unlock HandCash"
-                : reason;
-
-        activity.runOnUiThread(() -> {
-            try {
-                SharedPreferences prefs = prefs(activity);
-                byte[] iv = Base64.decode(prefs.getString(PREF_IV, ""), Base64.NO_WRAP);
-                byte[] encrypted = Base64.decode(prefs.getString(PREF_CIPHER, ""), Base64.NO_WRAP);
-                SecretKey key = getOrCreateKey(false);
-                Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
-                Executor executor = ContextCompat.getMainExecutor(activity);
-                BiometricPrompt prompt = new BiometricPrompt(
-                        activity,
-                        executor,
-                        new BiometricPrompt.AuthenticationCallback() {
-                            @Override
-                            public void onAuthenticationSucceeded(
-                                    @NonNull BiometricPrompt.AuthenticationResult result) {
-                                try {
-                                    Cipher c = result.getCryptoObject().getCipher();
-                                    secretRef.set(c.doFinal(encrypted));
-                                } catch (Exception e) {
-                                    Log.w(TAG, "unlock decrypt failed", e);
-                                } finally {
-                                    latch.countDown();
-                                }
-                            }
-
-                            @Override
-                            public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+        final String promptReason = resolveReason(reason, "Unlock HandCash");
+        return runBiometricFlow(activity, null, (secretRef, latch) -> {
+            SharedPreferences prefs = prefs(activity);
+            byte[] iv = Base64.decode(prefs.getString(PREF_IV, ""), Base64.NO_WRAP);
+            byte[] encrypted = Base64.decode(prefs.getString(PREF_CIPHER, ""), Base64.NO_WRAP);
+            SecretKey key = getOrCreateKey(false);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            Executor executor = ContextCompat.getMainExecutor(activity);
+            BiometricPrompt prompt = new BiometricPrompt(
+                    activity,
+                    executor,
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(
+                                @NonNull BiometricPrompt.AuthenticationResult result) {
+                            try {
+                                Cipher c = result.getCryptoObject().getCipher();
+                                secretRef.set(c.doFinal(encrypted));
+                            } catch (Exception e) {
+                                Log.w(TAG, "unlock decrypt failed", e);
+                            } finally {
                                 latch.countDown();
                             }
                         }
-                );
-                prompt.authenticate(
-                        buildPrompt("Unlock HandCash", promptReason),
-                        new BiometricPrompt.CryptoObject(cipher)
-                );
-            } catch (Exception e) {
-                Log.w(TAG, "unlock failed", e);
-                latch.countDown();
-            }
-        });
 
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
-        return secretRef.get();
+                        @Override
+                        public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            latch.countDown();
+                        }
+                    }
+            );
+            prompt.authenticate(
+                    buildPrompt("Unlock HandCash", promptReason),
+                    new BiometricPrompt.CryptoObject(cipher)
+            );
+        });
     }
 
     public static void clear(Context ctx) {
@@ -271,10 +272,15 @@ public final class HandCashDeviceAuth {
         }
     }
 
+    private static KeyStore loadKeyStore() throws Exception {
+        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
+        ks.load(null);
+        return ks;
+    }
+
     private static void deleteAlias(String alias) {
         try {
-            KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-            ks.load(null);
+            KeyStore ks = loadKeyStore();
             if (ks.containsAlias(alias)) ks.deleteEntry(alias);
         } catch (Exception e) {
             Log.w(TAG, "clear keystore failed for " + alias, e);
@@ -306,16 +312,11 @@ public final class HandCashDeviceAuth {
     }
 
     private static SecretKey getOrCreateKey(boolean createIfMissing) throws Exception {
-        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-        ks.load(null);
-        if (ks.containsAlias(KEY_ALIAS)) {
-            return (SecretKey) ks.getKey(KEY_ALIAS, null);
-        }
-        if (ks.containsAlias(KEY_ALIAS_V2)) {
-            return (SecretKey) ks.getKey(KEY_ALIAS_V2, null);
-        }
-        if (ks.containsAlias(KEY_ALIAS_LEGACY)) {
-            return (SecretKey) ks.getKey(KEY_ALIAS_LEGACY, null);
+        KeyStore ks = loadKeyStore();
+        for (String alias : new String[] { KEY_ALIAS, KEY_ALIAS_V2, KEY_ALIAS_LEGACY }) {
+            if (ks.containsAlias(alias)) {
+                return (SecretKey) ks.getKey(alias, null);
+            }
         }
         if (!createIfMissing) {
             throw new IllegalStateException("No device unlock key enrolled");
@@ -324,8 +325,7 @@ public final class HandCashDeviceAuth {
     }
 
     private static KeySelection getOrCreateEnrollKey(Context ctx) throws Exception {
-        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-        ks.load(null);
+        KeyStore ks = loadKeyStore();
         if (ks.containsAlias(KEY_ALIAS)) {
             SecretKey existing = (SecretKey) ks.getKey(KEY_ALIAS, null);
             if (existing != null) {

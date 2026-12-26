@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import plist from 'plist'
+import { MOBILE_BUNDLE_ID, WALLET_DEEP_LINK_SCHEMES, computeMonotonicBuildCode } from './mobile-config.mjs'
 
 const mobileRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const appRoot = path.join(mobileRoot, 'ios/App/App')
@@ -16,7 +17,7 @@ const projectPath = path.join(mobileRoot, 'ios/App/App.xcodeproj/project.pbxproj
 const infoPath = path.join(appRoot, 'Info.plist')
 const storyboardPath = path.join(appRoot, 'Base.lproj/Main.storyboard')
 const nativeRoot = path.join(mobileRoot, 'native-ios')
-const BUNDLE_ID = 'io.handcash.mobile'
+const BUNDLE_ID = MOBILE_BUNDLE_ID
 const HOST_CLASS = 'HandCashBridgeViewController'
 
 function die(msg) {
@@ -85,15 +86,7 @@ function patchBuildSettings(project, version, build, team) {
 }
 
 export function computeBuildNumber(version) {
-  const parts = String(version).split('.').map(Number)
-  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
-    throw new Error(`invalid semver: ${version}`)
-  }
-  if (parts[1] >= 1000 || parts[2] >= 10000) {
-    throw new Error(`semver component out of range for build number: ${version}`)
-  }
-  // Same formula as Android versionCode; strictly monotonic and > legacy 920.
-  return parts[0] * 10_000_000 + parts[1] * 10_000 + parts[2]
+  return computeMonotonicBuildCode(version, 'build number')
 }
 
 export function patchInfo(src) {
@@ -106,7 +99,7 @@ export function patchInfo(src) {
   // Vendor-neutral BRC schemes the wallet claims from the OS. Must stay in step
   // with `decideWalletDeepLink` and patch-android.mjs.
   info.CFBundleURLTypes = [
-    { CFBundleURLName: `${BUNDLE_ID}.brc`, CFBundleURLSchemes: ['peerpay', 'brc29'] },
+    { CFBundleURLName: `${BUNDLE_ID}.brc`, CFBundleURLSchemes: [...WALLET_DEEP_LINK_SCHEMES] },
   ]
   // Answer recorded once in App Store Connect; set it here so every upload skips the question.
   const exempt = process.env.HANDCASH_IOS_USES_NON_EXEMPT_ENCRYPTION?.trim()
