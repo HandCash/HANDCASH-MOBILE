@@ -48,3 +48,22 @@ test('release APK workflow caches Gradle packages and wrapper before build-apk.s
   assert.ok(cacheStep.includes('~/.gradle/caches'))
   assert.ok(cacheStep.includes('~/.gradle/wrapper'))
 })
+
+test('CI workflow runs on nightly branch pushes', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')
+  assert.match(ci, /branches:\s*\[master,\s*main,\s*nightly\]/)
+})
+
+test('nightly APK workflow signs with production lineage and publishes rolling prerelease (never latest)', () => {
+  const nightly = readFileSync(new URL('../.github/workflows/nightly-apk.yml', import.meta.url), 'utf8')
+  assert.match(nightly, /push:\s+branches:\s*\[nightly\]/)
+  assert.ok(nightly.includes('workflow_dispatch:'))
+  assert.ok(nightly.includes('ref: ${{ github.sha }}'))
+  assert.ok(nightly.includes('HANDCASH_ANDROID_KEYSTORE_BASE64'))
+  assert.ok(nightly.includes('HANDCASH_ANDROID_NEXT_KEYSTORE_BASE64'))
+  assert.ok(nightly.includes('run: bash scripts/build-apk.sh'))
+  assert.ok(nightly.includes('tag=nightly'))
+  assert.ok(nightly.includes('--prerelease'))
+  assert.ok(nightly.includes('--latest=false'))
+  assert.ok(!/\s--latest(\s|\\|$)/.test(nightly), 'nightly workflow must never mark release as latest')
+})
