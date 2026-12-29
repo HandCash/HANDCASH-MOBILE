@@ -1,12 +1,22 @@
 package io.handcash.mobile;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.MimeTypeMap;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -19,8 +29,20 @@ import androidx.core.view.WindowInsetsCompat;
 import com.google.androidgamesdk.GameActivity;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Thin pure-Rust native Android host (`GameActivity` -> `libhandcash_mobile_app.so`).
@@ -41,6 +63,10 @@ public class HandCashActivity extends GameActivity {
     public static final long SUSPEND_GAP_THRESHOLD_MS = 15_000L;
     private static final String CRASH_LOG_REL_PATH = "logs/handcash-mobile-crash.log";
     private static final int MAX_CRASH_LOG_BYTES = 16 * 1024;
+    private static final int REQ_PICK_FILE = 4107;
+    private static final long CLIPBOARD_WAIT_MS = 2_000L;
+    private static final int MAX_PICKED_FILE_BYTES = 64 * 1024 * 1024;
+    private static final String PICKED_CACHE_DIR = "picked-files";
 
     static {
         System.loadLibrary("handcash_mobile_app");
@@ -48,6 +74,9 @@ public class HandCashActivity extends GameActivity {
 
     private volatile long lastPausedAtMs = 0L;
     private volatile boolean pendingSuspendGap = false;
+    private final Object filePickLock = new Object();
+    private CountDownLatch pendingPickLatch = null;
+    private final AtomicReference<String> pendingPickResult = new AtomicReference<>(null);
 
     private static native void nativeSetAppPaths(String filesDir, String noBackupDir);
     private static native void nativeRegisterAdapters(Object hostObj);
@@ -221,5 +250,299 @@ public class HandCashActivity extends GameActivity {
     @SuppressWarnings("unused")
     public void deviceAuthClear() {
         HandCashDeviceAuth.clear(this);
+    }
+
+    // --- Clipboard JNI callbacks (Android ClipboardManager) ---
+
+    @SuppressWarnings("unused")
+    public boolean clipboardSetText(final String text) {
+        final String value = text != null ? text : "";
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final Runnable task = () -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null) return;
+                if (value.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip();
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("HandCash", value));
+                }
+                ok.set(true);
+            } catch (Throwable ignored) {
+                ok.set(false);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+            return ok.get();
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                task.run();
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(CLIPBOARD_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok.get();
+    }
+
+    @SuppressWarnings("unused")
+    public String clipboardGetText() {
+        final AtomicReference<String> out = new AtomicReference<>(null);
+        final Runnable task = () -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null || !cm.hasPrimaryClip()) return;
+                ClipData clip = cm.getPrimaryClip();
+                if (clip == null || clip.getItemCount() <= 0) return;
+                CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                if (cs != null) {
+                    out.set(cs.toString());
+                }
+            } catch (Throwable ignored) {
+                out.set(null);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+            return out.get();
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                task.run();
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(CLIPBOARD_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return out.get();
+    }
+
+    // --- Soft keyboard / IME JNI callbacks ---
+
+    @SuppressWarnings("unused")
+    public void showSoftInput(final String inputType, final boolean multiline) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                View target = getCurrentFocus();
+                if (target == null && getWindow() != null) {
+                    target = getWindow().getDecorView();
+                }
+                if (target == null) return;
+                if (!target.hasFocus()) {
+                    target.requestFocus();
+                }
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
+                }
+            } catch (Throwable ignored) {
+                // Never crash the host when IME service is unavailable.
+            }
+        });
+    }
+
+    @SuppressWarnings("unused")
+    public void hideSoftInput() {
+        runOnUiThread(() -> {
+            try {
+                View target = getCurrentFocus();
+                if (target == null && getWindow() != null) {
+                    target = getWindow().getDecorView();
+                }
+                if (target == null) return;
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && target.getWindowToken() != null) {
+                    imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {
+                // Never crash the host when IME service is unavailable.
+            }
+        });
+    }
+
+    // --- File picker JNI callback (Storage Access Framework; no storage permissions required) ---
+
+    @SuppressWarnings("unused")
+    public String pickFile(final String filterName, final String[] extensions) {
+        if (Looper.myLooper() == Looper.getMainLooper() || isFinishing() || isDestroyed()) {
+            return null;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        synchronized (filePickLock) {
+            if (pendingPickLatch != null) {
+                pendingPickResult.set(null);
+                pendingPickLatch.countDown();
+            }
+            pendingPickResult.set(null);
+            pendingPickLatch = latch;
+        }
+        runOnUiThread(() -> {
+            try {
+                if (isFinishing() || isDestroyed()) {
+                    completePendingPick(null);
+                    return;
+                }
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                String[] mimeTypes = resolveMimeTypes(extensions);
+                if (mimeTypes.length == 1) {
+                    intent.setType(mimeTypes[0]);
+                } else {
+                    intent.setType("*/*");
+                    if (mimeTypes.length > 1) {
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
+                    }
+                }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivityForResult(intent, REQ_PICK_FILE);
+            } catch (Throwable ignored) {
+                completePendingPick(null);
+            }
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            completePendingPick(null);
+        }
+        return pendingPickResult.get();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILE) {
+            return;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            completePendingPick(null);
+            return;
+        }
+        final Uri uri = data.getData();
+        new Thread(() -> {
+            String path = copyContentUriToCache(uri);
+            completePendingPick(path);
+        }, "handcash-pick-copy").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        completePendingPick(null);
+        super.onDestroy();
+    }
+
+    private void completePendingPick(String path) {
+        synchronized (filePickLock) {
+            pendingPickResult.set(path);
+            if (pendingPickLatch != null) {
+                pendingPickLatch.countDown();
+                pendingPickLatch = null;
+            }
+        }
+    }
+
+    private static String[] resolveMimeTypes(String[] extensions) {
+        if (extensions == null || extensions.length == 0) {
+            return new String[0];
+        }
+        Set<String> mimes = new LinkedHashSet<>();
+        MimeTypeMap map = MimeTypeMap.getSingleton();
+        for (String raw : extensions) {
+            if (raw == null) continue;
+            String ext = raw.trim().toLowerCase(Locale.ROOT);
+            if (ext.startsWith(".")) ext = ext.substring(1);
+            if (ext.isEmpty()) continue;
+            String mime = map.getMimeTypeFromExtension(ext);
+            if (mime != null && !mime.isEmpty()) {
+                mimes.add(mime);
+            }
+        }
+        return mimes.toArray(new String[0]);
+    }
+
+    private String copyContentUriToCache(Uri uri) {
+        try {
+            ContentResolver resolver = getContentResolver();
+            String displayName = queryDisplayName(resolver, uri);
+            String safeName = sanitizeFileName(displayName);
+            File dir = new File(getCacheDir(), PICKED_CACHE_DIR);
+            if (!dir.exists() && !dir.mkdirs()) {
+                return null;
+            }
+            File dest = new File(dir, System.currentTimeMillis() + "-" + safeName);
+            try (InputStream in = resolver.openInputStream(uri);
+                 OutputStream out = new FileOutputStream(dest)) {
+                if (in == null) return null;
+                byte[] buf = new byte[8192];
+                long total = 0L;
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    total += n;
+                    if (total > MAX_PICKED_FILE_BYTES) {
+                        //noinspection ResultOfMethodCallIgnored
+                        dest.delete();
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            return dest.getAbsolutePath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String queryDisplayName(ContentResolver resolver, Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String name = cursor.getString(idx);
+                    if (name != null && !name.trim().isEmpty()) {
+                        return name.trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to a generated name.
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return "upload";
+    }
+
+    private static String sanitizeFileName(String raw) {
+        String name = raw == null ? "upload" : raw.trim();
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) {
+            name = name.substring(slash + 1);
+        }
+        name = name.replace("\0", "").replace("..", "_");
+        if (name.isEmpty()) {
+            return "upload";
+        }
+        List<String> parts = new ArrayList<>();
+        for (String part : name.split("[^A-Za-z0-9._-]+")) {
+            if (!part.isEmpty()) parts.add(part);
+        }
+        return parts.isEmpty() ? "upload" : String.join("_", parts);
     }
 }

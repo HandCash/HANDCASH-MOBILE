@@ -32,6 +32,12 @@ test('pure-Rust Android host matches handcash-mobile-app JNI contract and Keysto
     'deviceAuthEnroll(byte[] secret, String reason)',
     'deviceAuthUnlock(String reason)',
     'deviceAuthClear()',
+    'clipboardSetText(final String text)',
+    'clipboardGetText()',
+    'showSoftInput(final String inputType, final boolean multiline)',
+    'hideSoftInput()',
+    'pickFile(final String filterName, final String[] extensions)',
+    'onActivityResult(int requestCode, int resultCode, Intent data)',
   ]) {
     assert.ok(activity.includes(cb), `HandCashActivity missing JNI callback ${cb}`)
   }
