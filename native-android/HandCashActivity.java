@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Typeface;
+import android.media.AudioAttributes;
+import android.media.SoundPool;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,9 +37,12 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +72,7 @@ public class HandCashActivity extends GameActivity {
     private static final long CLIPBOARD_WAIT_MS = 2_000L;
     private static final int MAX_PICKED_FILE_BYTES = 64 * 1024 * 1024;
     private static final String PICKED_CACHE_DIR = "picked-files";
+    private static final String SFX_CACHE_DIR = "handcash-sfx";
 
     static {
         System.loadLibrary("handcash_mobile_app");
@@ -77,6 +83,11 @@ public class HandCashActivity extends GameActivity {
     private final Object filePickLock = new Object();
     private CountDownLatch pendingPickLatch = null;
     private final AtomicReference<String> pendingPickResult = new AtomicReference<>(null);
+    private final Object soundLock = new Object();
+    private SoundPool soundPool = null;
+    private final Map<String, Integer> sfxSampleIds = new HashMap<>();
+    private final Set<Integer> sfxLoadedIds = new HashSet<>();
+    private final Set<Integer> sfxPendingPlayIds = new HashSet<>();
 
     private static native void nativeSetAppPaths(String filesDir, String noBackupDir);
     private static native void nativeRegisterAdapters(Object hostObj);
@@ -250,6 +261,79 @@ public class HandCashActivity extends GameActivity {
     @SuppressWarnings("unused")
     public void deviceAuthClear() {
         HandCashDeviceAuth.clear(this);
+    }
+
+    // --- Wallet SFX JNI callback (Android SoundPool backed by cached synthesized WAVs) ---
+
+    @SuppressWarnings("unused")
+    public void playSfx(final String slug, final byte[] wavBytes) {
+        if (slug == null || slug.isEmpty() || wavBytes == null || wavBytes.length == 0) {
+            return;
+        }
+        try {
+            final String safeSlug = slug.replaceAll("[^A-Za-z0-9._-]", "_");
+            synchronized (soundLock) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (soundPool == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
+                    soundPool = new SoundPool.Builder()
+                            .setMaxStreams(4)
+                            .setAudioAttributes(attrs)
+                            .build();
+                    soundPool.setOnLoadCompleteListener((pool, sampleId, status) -> {
+                        boolean shouldPlay;
+                        synchronized (soundLock) {
+                            if (status == 0) {
+                                sfxLoadedIds.add(sampleId);
+                            }
+                            shouldPlay = sfxPendingPlayIds.remove(sampleId);
+                        }
+                        if (status == 0 && shouldPlay) {
+                            pool.play(sampleId, 1f, 1f, 1, 0, 1f);
+                        }
+                    });
+                }
+                Integer existingId = sfxSampleIds.get(safeSlug);
+                if (existingId != null) {
+                    if (sfxLoadedIds.contains(existingId)) {
+                        soundPool.play(existingId, 1f, 1f, 1, 0, 1f);
+                    } else {
+                        sfxPendingPlayIds.add(existingId);
+                    }
+                    return;
+                }
+                File dir = new File(getCacheDir(), SFX_CACHE_DIR);
+                if (!dir.exists() && !dir.mkdirs()) {
+                    return;
+                }
+                File wavFile = new File(dir, "hc-" + safeSlug + "-v1.wav");
+                if (!wavFile.isFile() || wavFile.length() == 0L) {
+                    File tmp = new File(dir, "hc-" + safeSlug + "-v1.tmp");
+                    try (OutputStream out = new FileOutputStream(tmp)) {
+                        out.write(wavBytes);
+                    }
+                    if (!tmp.renameTo(wavFile)) {
+                        try (OutputStream out = new FileOutputStream(wavFile)) {
+                            out.write(wavBytes);
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                    }
+                }
+                int sampleId = soundPool.load(wavFile.getAbsolutePath(), 1);
+                if (sampleId != 0) {
+                    sfxSampleIds.put(safeSlug, sampleId);
+                    sfxPendingPlayIds.add(sampleId);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Never crash the host when audio services are unavailable.
+        }
     }
 
     // --- Clipboard JNI callbacks (Android ClipboardManager) ---
@@ -442,6 +526,19 @@ public class HandCashActivity extends GameActivity {
     @Override
     protected void onDestroy() {
         completePendingPick(null);
+        synchronized (soundLock) {
+            if (soundPool != null) {
+                try {
+                    soundPool.release();
+                } catch (Throwable ignored) {
+                    // Ignore teardown errors.
+                }
+                soundPool = null;
+            }
+            sfxSampleIds.clear();
+            sfxLoadedIds.clear();
+            sfxPendingPlayIds.clear();
+        }
         super.onDestroy();
     }
 
