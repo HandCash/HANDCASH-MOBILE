@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to build and upload (for example: v0.1.840). Leave blank to use the package version.'
+        description: 'Git tag to build and upload (for example: v0.1.841). Leave blank to use the package version.'
         required: false
         type: string
       publish:
