@@ -89,13 +89,20 @@ echo "[build-rust-android] using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
 host_os="$(uname -s)"
 host_arch="$(uname -m)"
 if [[ "$host_os" == "Linux" && ("$host_arch" == "aarch64" || "$host_arch" == "arm64") ]]; then
-  if [[ ! -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-aarch64" ]]; then
-    clang_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name clang -type f 2>/dev/null | head -n 1 || true)"
-    if [[ -z "$clang_bin" ]] || ! "$clang_bin" --version >/dev/null 2>&1; then
-      echo "ERROR: Android NDK at $ANDROID_NDK_HOME cannot execute on Linux $host_arch (Google NDK is x86_64-only)." >&2
-      echo "Build the pure-Rust APK on x86_64 Linux (GitHub Actions release-apk.yml) or macOS, or set ANDROID_NDK_HOME to a Linux aarch64 NDK." >&2
-      exit 1
+  clang_bin=""
+  for prebuilt_dir in linux-aarch64 linux-arm64 linux-x86_64; do
+    if [[ -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$prebuilt_dir/bin/clang" ]]; then
+      clang_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$prebuilt_dir/bin/clang"
+      break
     fi
+  done
+  if [[ -z "$clang_bin" ]]; then
+    clang_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name clang \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$clang_bin" ]] || ! "$clang_bin" --version >/dev/null 2>&1; then
+    echo "ERROR: Android NDK at $ANDROID_NDK_HOME cannot execute on Linux $host_arch (Google NDK is x86_64-only)." >&2
+    echo "Build the pure-Rust APK on x86_64 Linux (GitHub Actions release-apk.yml) or macOS, or set ANDROID_NDK_HOME to a Linux aarch64 NDK." >&2
+    exit 1
   fi
 fi
 
