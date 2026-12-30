@@ -1,6 +1,6 @@
 {
   "name": "handcash-mobile",
-  "version": "0.1.839",
+  "version": "0.1.840",
   "private": true,
   "description": "HandCash Mobile — pure-Rust aeon-native Android & iOS host shell over HANDCASH-DESKTOP/native-desktop.",
   "type": "module",
