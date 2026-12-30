@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.util.Log;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
@@ -278,7 +279,7 @@ public class HandCashActivity extends GameActivity {
                 }
                 if (soundPool == null) {
                     AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setUsage(AudioAttributes.USAGE_GAME)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build();
                     soundPool = new SoundPool.Builder()
@@ -290,18 +291,21 @@ public class HandCashActivity extends GameActivity {
                         synchronized (soundLock) {
                             if (status == 0) {
                                 sfxLoadedIds.add(sampleId);
+                            } else {
+                                Log.w("HandCashMobile", "SoundPool load failed sampleId=" + sampleId + " status=" + status);
+                                sfxSampleIds.values().removeIf(id -> id == sampleId);
                             }
                             shouldPlay = sfxPendingPlayIds.remove(sampleId);
                         }
                         if (status == 0 && shouldPlay) {
-                            pool.play(sampleId, 1f, 1f, 1, 0, 1f);
+                            if (pool.play(sampleId, 1f, 1f, 1, 0, 1f) == 0) Log.w("HandCashMobile", "SoundPool play returned 0 on load complete sampleId=" + sampleId);
                         }
                     });
                 }
                 Integer existingId = sfxSampleIds.get(safeSlug);
                 if (existingId != null) {
                     if (sfxLoadedIds.contains(existingId)) {
-                        soundPool.play(existingId, 1f, 1f, 1, 0, 1f);
+                        if (soundPool.play(existingId, 1f, 1f, 1, 0, 1f) == 0) Log.w("HandCashMobile", "SoundPool play returned 0 slug=" + safeSlug + " sampleId=" + existingId);
                     } else {
                         sfxPendingPlayIds.add(existingId);
                     }
@@ -311,9 +315,9 @@ public class HandCashActivity extends GameActivity {
                 if (!dir.exists() && !dir.mkdirs()) {
                     return;
                 }
-                File wavFile = new File(dir, "hc-" + safeSlug + "-v1.wav");
-                if (!wavFile.isFile() || wavFile.length() == 0L) {
-                    File tmp = new File(dir, "hc-" + safeSlug + "-v1.tmp");
+                File wavFile = new File(dir, "hc-" + safeSlug + "-v2.wav");
+                if (!wavFile.isFile() || wavFile.length() != wavBytes.length) {
+                    File tmp = new File(dir, "hc-" + safeSlug + "-v2.tmp");
                     try (OutputStream out = new FileOutputStream(tmp)) {
                         out.write(wavBytes);
                     }
@@ -331,8 +335,8 @@ public class HandCashActivity extends GameActivity {
                     sfxPendingPlayIds.add(sampleId);
                 }
             }
-        } catch (Throwable ignored) {
-            // Never crash the host when audio services are unavailable.
+        } catch (Throwable t) {
+            Log.w("HandCashMobile", "playSfx failed slug=" + slug, t);
         }
     }
 
