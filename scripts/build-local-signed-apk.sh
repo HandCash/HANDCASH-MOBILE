@@ -77,7 +77,7 @@ fi
 # 4. Default ALLOW_DIRTY_UI_CORE=1 and temporarily align ui-core-source.json to local ../HANDCASH-DESKTOP
 export ALLOW_DIRTY_UI_CORE="${ALLOW_DIRTY_UI_CORE:-1}"
 
-DESKTOP_ROOT="$(cd "$ROOT/../HANDCASH-DESKTOP" && pwd)"
+DESKTOP_ROOT="$(cd "${HANDCASH_DESKTOP_DIR:-$ROOT/../HANDCASH-DESKTOP}" && pwd)"
 DESKTOP_SHA="$(git -C "$DESKTOP_ROOT" rev-parse HEAD)"
 DESKTOP_VER="$(tr -d '[:space:]' < "$DESKTOP_ROOT/VERSION")"
 
